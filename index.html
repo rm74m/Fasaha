@@ -1422,6 +1422,20 @@ function tkUnits(w) {
   return u;
 }
 const tkJoin = (u) => u.map((x) => x.c + x.m).join('');
+/** هل يختلف نطق عبارتين حروفهما واحدة؟ حركة (أو سكون) مكتوبة في الاثنتين وتختلف، أو شدّة في إحداهما دون الأخرى.
+    إكمال حركة ناقصة لا يُعدّ اختلافًا، فهو ما يفعله التشكيل الآلي قبل النطق. */
+function tkVowelConflict(a, b) {
+  const ua = tkUnits(String(a || '')), ub = tkUnits(String(b || ''));
+  if (ua.length !== ub.length) return true;
+  const vow = (m) => (m.match(/[\u064B-\u0650\u0652]/g) || []).sort().join('');
+  for (let i = 0; i < ua.length; i++) {
+    if (ua[i].c !== ub[i].c) return true;
+    const va = vow(ua[i].m), vb = vow(ub[i].m);
+    if (va && vb && va !== vb) return true;
+    if (ua[i].m.includes(TK_SH) !== ub[i].m.includes(TK_SH)) return true;
+  }
+  return false;
+}
 const tkBare = (s) => String(s || '').replace(/[\u064B-\u0652\u0670\u0653-\u0655]/g, '');
 const tkHasV = (x) => TK_VOWEL.test(x.m);
 const tkSetV = (x, v) => { if (!tkHasV(x) && !x.m.includes(TK_S)) x.m = x.m.includes(TK_SH) ? TK_SH + v : x.m + v; };
@@ -1771,13 +1785,17 @@ const Store = {
   },
 
   /* الدروس */
+  /** يضيف الدروس الجاهزة أو يحدّثها إلى أحدث إصدار. الدرس الذي عدّلته المعلمة لا يُستبدل، إلا إذا كان أقدم من
+      forceFrom في الدرس الجاهز (اعتماد النسخة الجديدة ولو عُدّلت القديمة)؛ ويبقى ترتيب المعلمة وحالة النشر. */
   async ensureBuiltinLessons() {
     for (const L of BUILTIN_LESSONS) {
       const cur = this.data.lessons.find((x) => x.id === L.id);
-      if (!cur || (!cur.edited && (cur.version || 0) < L.version)) {
+      const v = cur ? cur.version || 0 : 0, force = !!(cur && cur.edited && v < (L.forceFrom || 0));
+      if (!cur || (v < L.version && (!cur.edited || force))) {
         const copy = deepClone(L);
         copy.createdAt = cur ? cur.createdAt : Date.now();
         if (cur && cur.orderSet) { copy.order = cur.order; copy.orderSet = true; } // ترتيب المعلمة يبقى بعد تحديث المحتوى
+        if (force && cur.published === false) copy.published = false; // ويبقى الدرس مسودة إن كانت ألغت نشره
         await this.putLesson(copy, false);
       }
     }
@@ -1833,7 +1851,8 @@ const Store = {
 
   /* مكتبة الأصوات: تسجيل بشري أو مولَّد أو مستورد لأي عبارة يسمعها الطالب، ويُفضَّل على القراءة الآلية.
      لا يسمع الطالب إلا ما اعتمدته المعلمة (ok !== false). التسجيلات القديمة معتمدة لأن المعلمة سجّلتها بنفسها. */
-  /** بعد تعديل تشكيل النصوص: يُنقل كل تسجيل قديم إلى عبارته بتشكيلها الجديد (المطابقة بهيكل الحروف) */
+  /** بعد تعديل تشكيل النصوص: يُنقل كل تسجيل قديم إلى عبارته بتشكيلها الجديد (المطابقة بهيكل الحروف)؛
+      وإن تغيّر نطق كلمة فيها انتظر المقطع اعتمادًا جديدًا. تسجيلات العبارات التي تغيّر نصها تبقى محفوظة ولا تُحذف. */
   async migrateVoiceLib() {
     const lib = this.data.kv.voiceLib; if (!lib || !Object.keys(lib).length) return 0;
     let phrases; try { phrases = voicePhrases(['m', 'f']).flatMap((g) => g.items); } catch (e) { return 0; }
@@ -1843,7 +1862,12 @@ const Store = {
     for (const [k, e] of Object.entries(lib)) {
       if (cur.has(k)) { next[k] = e; continue; }
       const t = byBare.get(tkBare(k));
-      if (t && !next[voiceKey(t)] && !lib[voiceKey(t)]) { next[voiceKey(t)] = Object.assign({}, e, { text: t }); n++; } else next[k] = e;
+      if (t && !next[voiceKey(t)] && !lib[voiceKey(t)]) {
+        const moved = Object.assign({}, e, { text: t });
+        // تغيّر ضبط كلمة في العبارة (مثل «الْخُضْرَاوَات» ← «الْخَضْرَاوَات»): يعود المقطع إلى «بانتظار الاعتماد» حتى تستمع إليه المعلمة
+        if (tkVowelConflict(k, voiceKey(t))) { moved.ok = false; delete moved.heard; moved.revoc = Date.now(); }
+        next[voiceKey(t)] = moved; n++;
+      } else next[k] = e;
     }
     if (n) await this.setKV('voiceLib', next);
     return n;
@@ -2952,7 +2976,7 @@ const RABBIT_LESSON = {
    وخُتم النص بابتسامة ريم: «سأنتظرك يا أبي». صور المشاهد من الرسوم المرفقة بالدرس.
    ========================================================================== */
 const WATAN_LESSON = {
-  id: 'watan', version: 3, builtin: true, published: true, order: 0,
+  id: 'watan', version: 3, forceFrom: 3, builtin: true, published: true, order: 0,
   title: 'الاستماع والتحدث: في حب الوطن',
   short: 'في حب الوطن',
   source: 'الوحدة الأولى: وطني — النص الأول',
@@ -2997,73 +3021,73 @@ const WATAN_LESSON = {
   ],
   activities: [
     // محطة الفهم — الأنشطة ذات المؤشر (indicator) تُحتسب في بطاقة ملاحظة الاستماع
-    { id: 'w1', station: 'understand', type: 'multi', skill: 'characters', indicator: 'chars', hintScene: [0, 2, 3],
+    { id: 'w1', station: 'understand', speaker: 'reem', type: 'multi', skill: 'characters', indicator: 'chars', hintScene: [0, 2, 3],
       prompt: 'مَنْ شَخْصِيَّاتُ النَّصِّ؟ {اخْتَرْ|اخْتَارِي} كُلَّ شَخْصِيَّةٍ {سَمِعْتَ|سَمِعْتِ} عَنْهَا.',
       answer: 'شَخْصِيَّاتُ النَّصِّ: حَمَدٌ، وَرِيمُ، وَالْأُمُّ دَانَةُ، وَالْأَبُ.',
       options: [{ img: 'book:wc_hamad', t: 'حَمَدٌ', ok: true }, { img: 'book:wc_reem', t: 'رِيمُ', ok: true }, { img: 'book:wc_dana', t: 'الْأُمُّ دَانَةُ', ok: true }, { img: 'book:wc_father', t: 'الْأَبُ', ok: true }, { img: 'book:c_arnoub', t: 'أَرْنُوبٌ' }, { img: 'book:c_grandpa_tight', t: 'الْجَدُّ' }] },
-    { id: 'w2', station: 'understand', type: 'choose', skill: 'place', indicator: 'direct', hintScene: 0,
+    { id: 'w2', station: 'understand', speaker: 'hamad', type: 'choose', skill: 'place', indicator: 'direct', hintScene: 0,
       prompt: 'إِلَى أَيْنَ ذَهَبَ حَمَدٌ مَعَ أُسْرَتِهِ؟',
       answer: 'ذَهَبَ حَمَدٌ مَعَ أُسْرَتِهِ إِلَى الْمَطَارِ لِيُوَدِّعَ أَبَاهُ.',
       options: [{ art: 'airport', t: 'إِلَى الْمَطَارِ', ok: true }, { art: 'school', t: 'إِلَى الْمَدْرَسَةِ' }, { art: 'souq', t: 'إِلَى السُّوقِ' }, { art: 'sea', t: 'إِلَى الْبَحْرِ' }] },
-    { id: 'w10', station: 'understand', type: 'choose', skill: 'time', indicator: 'time', hintScene: 0,
+    { id: 'w10', station: 'understand', speaker: 'reem', type: 'choose', skill: 'time', indicator: 'time', hintScene: 0,
       prompt: 'مَتَى ذَهَبَ حَمَدٌ لِيُوَدِّعَ أَبَاهُ؟',
       answer: 'ذَهَبَ حَمَدٌ لِيُوَدِّعَ أَبَاهُ فِي الصَّبَاحِ الْبَاكِرِ.',
       options: [{ art: 'morning', t: 'فِي الصَّبَاحِ الْبَاكِرِ', ok: true }, { art: 'noon', t: 'عِنْدَ الظُّهْرِ' }, { art: 'night', t: 'فِي اللَّيْلِ' }] },
-    { id: 'w3', station: 'understand', type: 'choose', skill: 'events', indicator: 'direct', hintScene: 2, textOnly: true,
+    { id: 'w3', station: 'understand', speaker: 'reem', type: 'choose', skill: 'events', indicator: 'direct', hintScene: 2, textOnly: true,
       prompt: 'لِمَاذَا بَكَتْ رِيمُ؟',
       answer: 'بَكَتْ رِيمُ؛ لِأَنَّهَا سَتَفْتَقِدُ وَالِدَهَا كَثِيرًا.',
       options: [{ t: 'لِأَنَّهَا سَتَفْتَقِدُ وَالِدَهَا كَثِيرًا.', ok: true }, { t: 'لِأَنَّهَا لَا تُحِبُّ الْمَطَارَ.' }, { t: 'لِأَنَّهَا تُرِيدُ لُعْبَةً جَدِيدَةً.' }] },
-    { id: 'w4', station: 'understand', type: 'choose', skill: 'details', indicator: 'direct', hintScene: 1,
+    { id: 'w4', station: 'understand', speaker: 'hamad', type: 'choose', skill: 'details', indicator: 'direct', hintScene: 1,
       prompt: 'مَاذَا يَعْمَلُ وَالِدُ حَمَدٍ؟',
       answer: 'يَعْمَلُ وَالِدُ حَمَدٍ مُهَنْدِسًا.',
       options: [{ art: 'engineer', t: 'يَعْمَلُ مُهَنْدِسًا', ok: true }, { art: 'doctor', t: 'يَعْمَلُ طَبِيبًا' }, { art: 'teacher', t: 'يَعْمَلُ مُعَلِّمًا' }, { art: 'pilot', t: 'يَعْمَلُ طَيَّارًا' }] },
-    { id: 'w5', station: 'understand', type: 'choose', skill: 'place', indicator: null, hintScene: 1,
+    { id: 'w5', station: 'understand', speaker: 'reem', type: 'choose', skill: 'place', indicator: null, hintScene: 1,
       prompt: 'إِلَى أَيْنَ سَيُسَافِرُ الْأَبُ؟',
       answer: 'سَيُسَافِرُ الْأَبُ إِلَى مَمْلَكَةِ الْبَحْرَيْنِ.',
       options: [{ art: 'flag_bh', t: 'إِلَى مَمْلَكَةِ الْبَحْرَيْنِ', ok: true }, { art: 'sea', t: 'إِلَى الْبَحْرِ' }, { art: 'souq', t: 'إِلَى السُّوقِ' }] },
-    { id: 'w6', station: 'understand', type: 'choose', skill: 'inference', indicator: 'direct', hintScene: 1, textOnly: true,
+    { id: 'w6', station: 'understand', speaker: 'hamad', type: 'choose', skill: 'inference', indicator: 'direct', hintScene: 1, textOnly: true,
       prompt: 'لِمَاذَا سَيُسَافِرُ الْأَبُ؟',
       answer: 'سَيُسَافِرُ لِيَتَعَلَّمَ خِبْرَاتٍ جَدِيدَةً تَنْفَعُ وَطَنَهُ قَطَرَ.',
       options: [{ t: 'لِيَتَعَلَّمَ خِبْرَاتٍ جَدِيدَةً تَنْفَعُ وَطَنَهُ قَطَرَ.', ok: true }, { t: 'لِيَلْعَبَ وَيَسْتَمْتِعَ بِالْإِجَازَةِ.' }, { t: 'لِيَشْتَرِيَ هَدَايَا لِلْأَطْفَالِ.' }] },
-    { id: 'w7', station: 'understand', type: 'choose', skill: 'time', indicator: 'direct', hintScene: 3,
+    { id: 'w7', station: 'understand', speaker: 'reem', type: 'choose', skill: 'time', indicator: 'direct', hintScene: 3,
       prompt: 'كَمْ شَهْرًا سَيَغِيبُ الْأَبُ؟',
       answer: 'سَيَغِيبُ الْأَبُ شَهْرَيْنِ فَقَطْ.',
       options: [{ art: 'cal:2', t: 'شَهْرَيْنِ', ok: true }, { art: 'cal:1', t: 'شَهْرًا وَاحِدًا' }, { art: 'cal:3', t: 'ثَلَاثَةَ أَشْهُرٍ' }] },
-    { id: 'w8', station: 'understand', type: 'multi', skill: 'place', indicator: 'places', hintScene: [0, 1],
+    { id: 'w8', station: 'understand', speaker: 'hamad', type: 'multi', skill: 'place', indicator: 'places', hintScene: [0, 1],
       prompt: '{اخْتَرْ|اخْتَارِي} كُلَّ الْأَمَاكِنِ الَّتِي ذُكِرَتْ فِي النَّصِّ.',
       answer: 'الْأَمَاكِنُ فِي النَّصِّ: الْمَطَارُ، وَمَمْلَكَةُ الْبَحْرَيْنِ، وَقَطَرُ.',
       options: [{ art: 'airport', t: 'الْمَطَارُ', ok: true }, { art: 'flag_bh', t: 'مَمْلَكَةُ الْبَحْرَيْنِ', ok: true }, { art: 'flag_qa', t: 'قَطَرُ', ok: true }, { art: 'school', t: 'الْمَدْرَسَةُ' }, { art: 'souq', t: 'السُّوقُ' }, { art: 'garden', t: 'الْحَدِيقَةُ' }] },
-    { id: 'w9', station: 'understand', type: 'choose', skill: 'meaning', indicator: 'meaning', hintScene: [1, 3], textOnly: true,
+    { id: 'w9', station: 'understand', speaker: 'reem', type: 'choose', skill: 'meaning', indicator: 'meaning', hintScene: [1, 3], textOnly: true,
       prompt: 'مَا الْمَعْنَى الْعَامُّ لِلنَّصِّ؟',
       answer: 'الْمَعْنَى الْعَامُّ: الْأَبُ يُحِبُّ وَطَنَهُ قَطَرَ، وَسَيُسَافِرُ لِيَتَعَلَّمَ مَا يَنْفَعُهُ.',
       options: [{ t: 'الْأَبُ يُحِبُّ وَطَنَهُ قَطَرَ، وَسَيُسَافِرُ لِيَتَعَلَّمَ مَا يَنْفَعُهُ.', ok: true }, { t: 'سَيُسَافِرُ الْأَبُ فِي رِحْلَةٍ لِلَّعِبِ وَالتَّسْلِيَةِ.' }, { t: 'سَتُسَافِرُ الْأُسْرَةُ كُلُّهَا مَعَ الْأَبِ إِلَى الْبَحْرَيْنِ.' }] },
     // محطة التحدي
-    { id: 'x1', station: 'challenge', type: 'order', skill: 'sequence', indicator: null,
+    { id: 'x1', station: 'challenge', speaker: 'reem', type: 'order', skill: 'sequence', indicator: null,
       prompt: '{رَتِّبِ|رَتِّبِي} الصُّوَرَ بِحَسَبِ أَحْدَاثِ النَّصِّ: {اضْغَطْ|اضْغَطِي} عَلَى الصُّوَرِ بِالتَّرْتِيبِ.',
       answer: 'يُوَدِّعُ حَمَدٌ وَأُسْرَتُهُ الْأَبَ فِي الْمَطَارِ، ثُمَّ يَتَعَلَّمُ الْأَبُ فِي الْبَحْرَيْنِ، ثُمَّ يَعُودُ بَعْدَ شَهْرَيْنِ لِخِدْمَةِ الْوَطَنِ.',
       items: ['book:w_p1', 'book:w_p3', 'book:w_p4'] },
-    { id: 'x2', station: 'challenge', type: 'choose', skill: 'characters', indicator: null, hintScene: 3,
+    { id: 'x2', station: 'challenge', speaker: 'hamad', type: 'choose', skill: 'characters', indicator: null, hintScene: 3,
       prompt: 'مَنْ قَالَ: «لَا تَحْزَنُوا يَا صِغَارِي»؟',
       answer: 'قَالَتْهَا الْأُمُّ دَانَةُ لِأَبْنَائِهَا بِابْتِسَامَةٍ.',
       options: [{ img: 'book:wc_dana', t: 'الْأُمُّ دَانَةُ', ok: true }, { img: 'book:wc_father', t: 'الْأَبُ' }, { img: 'book:wc_hamad', t: 'حَمَدٌ' }] },
-    { id: 'x3', station: 'challenge', type: 'multi', skill: 'time', indicator: 'time', hintScene: [0, 3], textOnly: true,
+    { id: 'x3', station: 'challenge', speaker: 'reem', type: 'multi', skill: 'time', indicator: 'time', hintScene: [0, 3], textOnly: true,
       prompt: '{اخْتَرِ|اخْتَارِي} الْعِبَارَاتِ الَّتِي تَدُلُّ عَلَى الزَّمَانِ فِي النَّصِّ.',
       answer: 'عِبَارَاتُ الزَّمَانِ: فِي الصَّبَاحِ الْبَاكِرِ، شَهْرَيْنِ فَقَطْ، ثُمَّ.',
       options: [{ t: 'فِي الصَّبَاحِ الْبَاكِرِ', ok: true }, { t: 'شَهْرَيْنِ فَقَطْ', ok: true }, { t: 'ثُمَّ', ok: true }, { t: 'إِلَى الْمَطَارِ' }, { t: 'بِابْتِسَامَةٍ' }, { t: 'مُهَنْدِسًا' }] },
-    { id: 'x4', station: 'challenge', type: 'tapseq', skill: 'instructions', indicator: null,
+    { id: 'x4', station: 'challenge', speaker: 'hamad', type: 'tapseq', skill: 'instructions', indicator: null,
       prompt: '{اسْتَمِعْ|اسْتَمِعِي} وَ{نَفِّذْ|نَفِّذِي}: {اضْغَطْ|اضْغَطِي} عَلَى عَلَمِ قَطَرَ، ثُمَّ عَلَى الطَّائِرَةِ.',
       options: [{ art: 'flag_bh' }, { art: 'plane' }, { art: 'school' }, { art: 'flag_qa' }, { art: 'house' }, { art: 'backpack' }], seq: ['flag_qa', 'plane'] },
-    { id: 'x5', station: 'challenge', type: 'choose', skill: 'details', indicator: null, hintScene: 3, textOnly: true,
+    { id: 'x5', station: 'challenge', speaker: 'reem', type: 'choose', skill: 'details', indicator: null, hintScene: 3, textOnly: true,
       prompt: 'مَاذَا قَالَتْ رِيمُ لِأَبِيهَا فِي آخِرِ الْقِصَّةِ؟',
       answer: 'ابْتَسَمَتْ رِيمُ، وَقَالَتْ: سَأَنْتَظِرُكَ يَا أَبِي.',
       options: [{ t: 'سَأَنْتَظِرُكَ يَا أَبِي.', ok: true }, { t: 'لَا تُسَافِرْ يَا أَبِي.' }, { t: 'خُذْنِي مَعَكَ يَا أَبِي.' }] },
-    { id: 'x6', station: 'challenge', type: 'choose', skill: 'inference', indicator: null, hintScene: [2, 3], textOnly: true,
+    { id: 'x6', station: 'challenge', speaker: 'hamad', type: 'choose', skill: 'inference', indicator: null, hintScene: [2, 3], textOnly: true,
       prompt: 'كَيْفَ تَغَيَّرَ شُعُورُ رِيمَ فِي الْقِصَّةِ؟',
       answer: 'بَكَتْ رِيمُ أَوَّلًا، ثُمَّ ابْتَسَمَتْ بَعْدَ أَنْ طَمْأَنَتْهَا أُمُّهَا.',
       options: [{ t: 'بَكَتْ أَوَّلًا، ثُمَّ ابْتَسَمَتْ.', ok: true }, { t: 'ضَحِكَتْ أَوَّلًا، ثُمَّ بَكَتْ.' }, { t: 'بَقِيَتْ تَبْكِي حَتَّى آخِرِ الْقِصَّةِ.' }] },
-    { id: 'x7', station: 'challenge', type: 'build', skill: 'structure', indicator: null,
+    { id: 'x7', station: 'challenge', speaker: 'reem', type: 'build', skill: 'structure', indicator: null,
       prompt: '{كَوِّنْ|كَوِّنِي} جُمْلَةً: {رَتِّبِ|رَتِّبِي} الْكَلِمَاتِ.', words: ['سَيُسَافِرُ', 'الْأَبُ', 'إِلَى', 'مَمْلَكَةِ', 'الْبَحْرَيْنِ'] },
-    { id: 'x8', station: 'challenge', type: 'build', skill: 'structure', indicator: null,
+    { id: 'x8', station: 'challenge', speaker: 'hamad', type: 'build', skill: 'structure', indicator: null,
       prompt: '{كَوِّنْ|كَوِّنِي} جُمْلَةً: {رَتِّبِ|رَتِّبِي} الْكَلِمَاتِ.', words: ['أُحِبُّ', 'وَطَنِي', 'قَطَرَ'] },
   ],
   speaking: [
@@ -3154,7 +3178,7 @@ const WATAN_LESSON = {
    (وزّع، ثم ساعد، ثم رتّب)، والثناء موجّه إلى راشد: «وقالت له معلمته: أحسنت يا راشد!».
    ========================================================================== */
 const RASHID_LESSON = {
-  id: 'rashid', version: 3, builtin: true, published: true, order: 2,
+  id: 'rashid', version: 3, forceFrom: 3, builtin: true, published: true, order: 2,
   title: 'الاستماع والتحدث: راشد.. المعلم الصغير',
   short: 'راشد.. المعلم الصغير',
   source: 'الوحدة الثانية: عالمي الصغير — النص الأول',
@@ -3200,69 +3224,69 @@ const RASHID_LESSON = {
   ],
   activities: [
     // محطة الفهم — الأنشطة ذات المؤشر (indicator) تُحتسب في بطاقة ملاحظة الاستماع
-    { id: 'm2', station: 'understand', type: 'multi', skill: 'characters', indicator: 'chars', hintScene: [0, 2],
+    { id: 'm2', station: 'understand', speaker: 'hamad', type: 'multi', skill: 'characters', indicator: 'chars', hintScene: [0, 2],
       prompt: 'مَا أَسْمَاءُ الشَّخْصِيَّاتِ فِي الْقِصَّةِ؟ {اخْتَرْ|اخْتَارِي} كُلَّ شَخْصِيَّةٍ {سَمِعْتَ|سَمِعْتِ} عَنْهَا.',
       answer: 'شَخْصِيَّاتُ الْقِصَّةِ: الْمُعَلِّمَةُ مَهَا، وَرَاشِدٌ، وَجَاسِمٌ.',
       options: [{ img: 'book:rc_maha', t: 'الْمُعَلِّمَةُ مَهَا', ok: true }, { img: 'book:rc_rashid', t: 'رَاشِدٌ', ok: true }, { img: 'book:rc_jasim', t: 'جَاسِمٌ', ok: true }, { img: 'book:wc_reem', t: 'رِيمُ' }, { img: 'book:c_arnoub', t: 'أَرْنُوبٌ' }, { img: 'book:c_grandpa_tight', t: 'الْجَدُّ' }] },
-    { id: 'm3', station: 'understand', type: 'choose', skill: 'place', indicator: 'places', hintScene: 0,
+    { id: 'm3', station: 'understand', speaker: 'reem', type: 'choose', skill: 'place', indicator: 'places', hintScene: 0,
       prompt: 'أَيْنَ حَدَثَتْ أَحْدَاثُ النَّصِّ؟',
       answer: 'حَدَثَتْ فِي الصَّفِّ؛ دَخَلَتِ الْمُعَلِّمَةُ مَهَا الصَّفَّ مُبْتَسِمَةً.',
       options: [{ art: 'classroom', t: 'فِي الصَّفِّ', ok: true }, { art: 'house', t: 'فِي الْبَيْتِ' }, { art: 'souq', t: 'فِي السُّوقِ' }, { art: 'airport', t: 'فِي الْمَطَارِ' }] },
-    { id: 'm10', station: 'understand', type: 'choose', skill: 'time', indicator: 'time', hintScene: 0,
+    { id: 'm10', station: 'understand', speaker: 'reem', type: 'choose', skill: 'time', indicator: 'time', hintScene: 0,
       prompt: 'مَتَى دَخَلَتِ الْمُعَلِّمَةُ مَهَا الصَّفَّ؟',
       answer: 'دَخَلَتِ الْمُعَلِّمَةُ مَهَا الصَّفَّ فِي صَبَاحٍ جَمِيلٍ.',
       options: [{ art: 'morning', t: 'فِي صَبَاحٍ جَمِيلٍ', ok: true }, { art: 'noon', t: 'عِنْدَ الظُّهْرِ' }, { art: 'night', t: 'فِي اللَّيْلِ' }] },
-    { id: 'm4', station: 'understand', type: 'choose', skill: 'events', indicator: 'direct', hintScene: 0, textOnly: true,
+    { id: 'm4', station: 'understand', speaker: 'hamad', type: 'choose', skill: 'events', indicator: 'direct', hintScene: 0, textOnly: true,
       prompt: 'سَأَلَتِ الْمُعَلِّمَةُ: «مَنْ يُحِبُّ أَنْ يَكُونَ الْمُعَلِّمَ الصَّغِيرَ الْيَوْمَ؟» فَمَاذَا فَعَلَ رَاشِدٌ؟',
       answer: 'رَفَعَ رَاشِدٌ يَدَهُ بِحَمَاسٍ، فَاخْتَارَتْهُ مُعَلِّمَتُهُ.',
       options: [{ t: 'رَفَعَ يَدَهُ بِحَمَاسٍ.', ok: true }, { t: 'خَرَجَ مِنَ الصَّفِّ.' }, { t: 'سَكَتَ وَلَمْ يُجِبْ.' }] },
-    { id: 'm5', station: 'understand', type: 'choose', skill: 'details', indicator: 'direct', hintScene: 1,
+    { id: 'm5', station: 'understand', speaker: 'reem', type: 'choose', skill: 'details', indicator: 'direct', hintScene: 1,
       prompt: 'مَاذَا وَزَّعَ رَاشِدٌ عَلَى زُمَلَائِهِ؟',
       answer: 'وَزَّعَ رَاشِدٌ أَوْرَاقَ الْعَمَلِ عَلَى زُمَلَائِهِ بِهُدُوءٍ وَنِظَامٍ.',
       options: [{ art: 'worksheet', t: 'أَوْرَاقَ الْعَمَلِ', ok: true }, { art: 'books', t: 'الْكُتُبَ' }, { art: 'pencil', t: 'الْأَقْلَامَ' }] },
-    { id: 'm6', station: 'understand', type: 'choose', skill: 'details', indicator: 'direct', hintScene: 2,
+    { id: 'm6', station: 'understand', speaker: 'hamad', type: 'choose', skill: 'details', indicator: 'direct', hintScene: 2,
       prompt: 'فِيمَ سَاعَدَ رَاشِدٌ صَدِيقَهُ جَاسِمًا؟',
       answer: 'سَاعَدَهُ فِي الْعُثُورِ عَلَى قَلَمِهِ.',
       options: [{ art: 'pencil', t: 'فِي الْعُثُورِ عَلَى قَلَمِهِ', ok: true }, { art: 'backpack', t: 'فِي حَمْلِ حَقِيبَتِهِ' }, { art: 'ball', t: 'فِي اللَّعِبِ بِالْكُرَةِ' }] },
-    { id: 'm7', station: 'understand', type: 'choose', skill: 'details', indicator: 'direct', hintScene: 3,
+    { id: 'm7', station: 'understand', speaker: 'reem', type: 'choose', skill: 'details', indicator: 'direct', hintScene: 3,
       prompt: 'مَاذَا فَعَلَ رَاشِدٌ بَعْدَ انْتِهَاءِ الْحِصَّةِ؟',
       answer: 'رَتَّبَ رَاشِدٌ الْكُتُبَ عَلَى الرَّفِّ بَعْدَ انْتِهَاءِ الْحِصَّةِ.',
       options: [{ art: 'books', t: 'رَتَّبَ الْكُتُبَ عَلَى الرَّفِّ', ok: true }, { art: 'teacher', t: 'كَتَبَ عَلَى السَّبُّورَةِ' }, { art: 'water', t: 'سَقَى النَّبَاتَاتِ' }] },
-    { id: 'm8', station: 'understand', type: 'multi', skill: 'details', indicator: 'direct', hintScene: [1, 3], textOnly: true,
+    { id: 'm8', station: 'understand', speaker: 'hamad', type: 'multi', skill: 'details', indicator: 'direct', hintScene: [1, 3], textOnly: true,
       prompt: '{ضَعْ|ضَعِي} عَلَامَةَ (صَحّ) أَمَامَ كُلِّ جُمْلَةٍ صَحِيحَةٍ.',
       answer: 'الْجُمْلَتَانِ الصَّحِيحَتَانِ: شَعَرَ رَاشِدٌ بِالْفَخْرِ، وَالتَّعَاوُنُ يَجْعَلُ الْعَمَلَ أَسْهَلَ وَأَمْتَعَ. أَمَّا تَصْحِيحُ الْأَوْرَاقِ فَخَطَأٌ؛ لِأَنَّ رَاشِدًا وَزَّعَهَا.',
       options: [{ t: 'سَيَقُومُ رَاشِدٌ بِتَصْحِيحِ أَوْرَاقِ الْعَمَلِ.' }, { t: 'شَعَرَ رَاشِدٌ بِالْفَخْرِ؛ لِأَنَّهُ سَاعَدَ زُمَلَاءَهُ وَمُعَلِّمَتَهُ.', ok: true }, { t: 'التَّعَاوُنُ يَجْعَلُ الْعَمَلَ أَسْهَلَ وَأَمْتَعَ.', ok: true }] },
-    { id: 'm9', station: 'understand', type: 'choose', skill: 'meaning', indicator: 'meaning', hintScene: [0, 3], textOnly: true,
+    { id: 'm9', station: 'understand', speaker: 'reem', type: 'choose', skill: 'meaning', indicator: 'meaning', hintScene: [0, 3], textOnly: true,
       prompt: 'عَمَّ يَتَحَدَّثُ النَّصُّ الْمَسْمُوعُ؟',
       answer: 'يَتَحَدَّثُ النَّصُّ عَنِ اخْتِيَارِ رَاشِدٍ لِيَكُونَ الْمُعَلِّمَ الصَّغِيرَ، وَمُسَاعَدَتِهِ لِزُمَلَائِهِ وَمُعَلِّمَتِهِ، وَأَهَمِّيَّةِ التَّعَاوُنِ.',
       options: [{ t: 'عَنْ رَاشِدٍ الَّذِي سَاعَدَ زُمَلَاءَهُ وَمُعَلِّمَتَهُ، وَعَنْ أَهَمِّيَّةِ التَّعَاوُنِ.', ok: true }, { t: 'عَنْ رِحْلَةِ الصَّفِّ إِلَى الْحَدِيقَةِ.' }, { t: 'عَنْ طَالِبٍ أَضَاعَ حَقِيبَتَهُ فِي الْمَدْرَسَةِ.' }] },
     // محطة التحدي
-    { id: 'n1', station: 'challenge', type: 'order', skill: 'sequence', indicator: null,
+    { id: 'n1', station: 'challenge', speaker: 'reem', type: 'order', skill: 'sequence', indicator: null,
       prompt: '{رَتِّبِ|رَتِّبِي} الصُّوَرَ بِحَسَبِ أَحْدَاثِ النَّصِّ: {اضْغَطْ|اضْغَطِي} عَلَى الصُّوَرِ بِالتَّرْتِيبِ.',
       answer: 'اخْتَارَتِ الْمُعَلِّمَةُ رَاشِدًا، ثُمَّ وَزَّعَ أَوْرَاقَ الْعَمَلِ، ثُمَّ رَتَّبَ الْكُتُبَ عَلَى الرَّفِّ بَعْدَ انْتِهَاءِ الْحِصَّةِ.',
       items: ['book:r_p1', 'book:r_p2', 'book:r_p4'] },
-    { id: 'n2', station: 'challenge', type: 'choose', skill: 'characters', indicator: null, hintScene: 3,
+    { id: 'n2', station: 'challenge', speaker: 'hamad', type: 'choose', skill: 'characters', indicator: null, hintScene: 3,
       prompt: 'مَنْ قَالَ: «أَحْسَنْتَ يَا رَاشِدُ! فَالتَّعَاوُنُ يَجْعَلُ الْعَمَلَ أَسْهَلَ وَأَمْتَعَ»؟',
       answer: 'قَالَتْهُ الْمُعَلِّمَةُ مَهَا لِرَاشِدٍ.',
       options: [{ img: 'book:rc_maha', t: 'الْمُعَلِّمَةُ مَهَا', ok: true }, { img: 'book:rc_jasim', t: 'جَاسِمٌ' }, { img: 'book:rc_rashid', t: 'رَاشِدٌ' }] },
-    { id: 'n3', station: 'challenge', type: 'multi', skill: 'time', indicator: 'time', hintScene: [0, 3], textOnly: true,
+    { id: 'n3', station: 'challenge', speaker: 'reem', type: 'multi', skill: 'time', indicator: 'time', hintScene: [0, 3], textOnly: true,
       prompt: '{اخْتَرِ|اخْتَارِي} الْعِبَارَاتِ الَّتِي تَدُلُّ عَلَى الزَّمَانِ فِي النَّصِّ.',
       answer: 'عِبَارَاتُ الزَّمَانِ: فِي صَبَاحٍ جَمِيلٍ، الْيَوْمَ، بَعْدَ انْتِهَاءِ الْحِصَّةِ.',
       options: [{ t: 'فِي صَبَاحٍ جَمِيلٍ', ok: true }, { t: 'الْيَوْمَ', ok: true }, { t: 'بَعْدَ انْتِهَاءِ الْحِصَّةِ', ok: true }, { t: 'بِهُدُوءٍ وَنِظَامٍ' }, { t: 'عَلَى الرَّفِّ' }, { t: 'بِحَمَاسٍ' }] },
-    { id: 'n4', station: 'challenge', type: 'multi', skill: 'inference', indicator: null, hintScene: [1, 2, 3],
+    { id: 'n4', station: 'challenge', speaker: 'hamad', type: 'multi', skill: 'inference', indicator: null, hintScene: [1, 2, 3],
       prompt: '{اخْتَرِ|اخْتَارِي} الصُّوَرَ الَّتِي تَدُلُّ عَلَى التَّعَاوُنِ فِي الصَّفِّ.',
       answer: 'الصُّوَرُ الَّتِي تَدُلُّ عَلَى التَّعَاوُنِ فِي الصَّفِّ: مُسَاعَدَةُ الصَّدِيقِ، وَمُسَاعَدَةُ الْمُعَلِّمَةِ، وَإِعَارَةُ الْقَلَمِ. أَمَّا الشِّجَارُ عَلَى الْقَلَمِ وَبَعْثَرَةُ الْأَوْرَاقِ فَلَا تَدُلَّانِ عَلَى التَّعَاوُنِ.',
       options: [{ img: 'book:r_p3', t: 'مُسَاعَدَةُ صَدِيقٍ', ok: true }, { art: 'quarrel', t: 'شِجَارٌ عَلَى قَلَمٍ' }, { img: 'book:r_p4', t: 'مُسَاعَدَةُ الْمُعَلِّمَةِ', ok: true }, { art: 'share', t: 'إِعَارَةُ الْقَلَمِ', ok: true }, { art: 'mess', t: 'أَوْرَاقٌ مُبَعْثَرَةٌ' }] },
-    { id: 'n5', station: 'challenge', type: 'choose', skill: 'details', indicator: null, hintScene: 3, textOnly: true,
+    { id: 'n5', station: 'challenge', speaker: 'reem', type: 'choose', skill: 'details', indicator: null, hintScene: 3, textOnly: true,
       prompt: 'بِمَاذَا شَعَرَ رَاشِدٌ؟ وَلِمَاذَا؟',
       answer: 'شَعَرَ رَاشِدٌ بِالْفَرَحِ وَالْفَخْرِ؛ لِأَنَّهُ سَاعَدَ زُمَلَاءَهُ وَمُعَلِّمَتَهُ.',
       options: [{ t: 'بِالْفَرَحِ وَالْفَخْرِ؛ لِأَنَّهُ سَاعَدَ زُمَلَاءَهُ وَمُعَلِّمَتَهُ.', ok: true }, { t: 'بِالْحُزْنِ؛ لِأَنَّهُ أَضَاعَ قَلَمَهُ.' }, { t: 'بِالْخَوْفِ؛ لِأَنَّ الْمُعَلِّمَةَ غَضِبَتْ مِنْهُ.' }] },
-    { id: 'n6', station: 'challenge', type: 'tapseq', skill: 'instructions', indicator: null,
+    { id: 'n6', station: 'challenge', speaker: 'hamad', type: 'tapseq', skill: 'instructions', indicator: null,
       prompt: '{اسْتَمِعْ|اسْتَمِعِي} وَ{نَفِّذْ|نَفِّذِي}: {اضْغَطْ|اضْغَطِي} عَلَى أَوْرَاقِ الْعَمَلِ، ثُمَّ عَلَى الْقَلَمِ، ثُمَّ عَلَى الْكُتُبِ.',
       options: [{ art: 'books' }, { art: 'ball' }, { art: 'worksheet' }, { art: 'chair' }, { art: 'pencil' }, { art: 'backpack' }], seq: ['worksheet', 'pencil', 'books'] },
-    { id: 'n7', station: 'challenge', type: 'build', skill: 'structure', indicator: null,
+    { id: 'n7', station: 'challenge', speaker: 'reem', type: 'build', skill: 'structure', indicator: null,
       prompt: '{كَوِّنْ|كَوِّنِي} جُمْلَةً: {رَتِّبِ|رَتِّبِي} الْكَلِمَاتِ.', words: ['رَفَعَ', 'رَاشِدٌ', 'يَدَهُ', 'بِحَمَاسٍ'] },
-    { id: 'n8', station: 'challenge', type: 'build', skill: 'structure', indicator: null,
+    { id: 'n8', station: 'challenge', speaker: 'hamad', type: 'build', skill: 'structure', indicator: null,
       prompt: '{كَوِّنْ|كَوِّنِي} جُمْلَةً: {رَتِّبِ|رَتِّبِي} الْكَلِمَاتِ.', words: ['التَّعَاوُنُ', 'يَجْعَلُ', 'الْعَمَلَ', 'أَسْهَلَ'] },
   ],
   speaking: [
@@ -3353,7 +3377,7 @@ const RASHID_LESSON = {
    والأسئلة كلها باسم حمد لا بضمير المتكلم، و«الربط بالحياة» سؤال عن طعام صحي يُعدّ مع الأم.
    ========================================================================== */
 const OMMI_LESSON = {
-  id: 'ommi', version: 4, builtin: true, published: true, order: 3,
+  id: 'ommi', version: 4, forceFrom: 4, builtin: true, published: true, order: 3,
   title: 'الاستماع والتحدث: أساعد أمي',
   short: 'أساعد أمي',
   source: 'الوحدة الثالثة: صحتي — النص الأول',
@@ -3397,69 +3421,69 @@ const OMMI_LESSON = {
   ],
   activities: [
     // محطة الفهم — أسئلة الكتاب (q4–q8) باسم حمد لا بضمير المتكلم، مع أسئلة الشخصيات والمكان والمعنى العام
-    { id: 'q1', station: 'understand', type: 'choose', skill: 'characters', indicator: null, hintScene: 3,
+    { id: 'q1', station: 'understand', speaker: 'reem', type: 'choose', skill: 'characters', indicator: null, hintScene: 3,
       prompt: 'مَا اسْمُ الْوَلَدِ الَّذِي سَاعَدَ أُمَّهُ فِي الْمَطْبَخِ؟',
       answer: 'اسْمُهُ حَمَدٌ؛ قَالَتْ لَهُ أُمُّهُ: بَارَكَ اللَّهُ فِيكَ يَا حَمَدُ.',
       options: [{ img: 'book:kc_hamad', t: 'حَمَدٌ', ok: true }, { img: 'book:rc_rashid', t: 'رَاشِدٌ' }, { img: 'book:c_arnoub', t: 'أَرْنُوبٌ' }] },
-    { id: 'q2', station: 'understand', type: 'multi', skill: 'characters', indicator: 'chars', hintScene: [0, 3],
+    { id: 'q2', station: 'understand', speaker: 'hamad', type: 'multi', skill: 'characters', indicator: 'chars', hintScene: [0, 3],
       prompt: 'مَنْ شَخْصِيَّاتُ النَّصِّ؟ {اخْتَرْ|اخْتَارِي} كُلَّ شَخْصِيَّةٍ {سَمِعْتَ|سَمِعْتِ} عَنْهَا.',
       answer: 'شَخْصِيَّتَا النَّصِّ: حَمَدٌ، وَأُمُّهُ.',
       options: [{ img: 'book:kc_hamad', t: 'حَمَدٌ', ok: true }, { img: 'book:kc_mother', t: 'أُمُّ حَمَدٍ', ok: true }, { img: 'book:wc_reem', t: 'رِيمُ' }, { img: 'book:c_grandpa_tight', t: 'الْجَدُّ' }, { img: 'book:c_arnoub', t: 'أَرْنُوبٌ' }, { img: 'book:rc_jasim', t: 'جَاسِمٌ' }] },
-    { id: 'q3', station: 'understand', type: 'choose', skill: 'place', indicator: 'places', hintScene: 0,
+    { id: 'q3', station: 'understand', speaker: 'reem', type: 'choose', skill: 'place', indicator: 'places', hintScene: 0,
       prompt: 'أَيْنَ حَدَثَتْ أَحْدَاثُ النَّصِّ؟',
       answer: 'حَدَثَتْ فِي الْمَطْبَخِ؛ دَخَلَ حَمَدٌ الْمَطْبَخَ لِيُسَاعِدَ أُمَّهُ.',
       options: [{ art: 'kitchen', t: 'فِي الْمَطْبَخِ', ok: true }, { art: 'classroom', t: 'فِي الصَّفِّ' }, { art: 'garden', t: 'فِي الْحَدِيقَةِ' }, { art: 'souq', t: 'فِي السُّوقِ' }] },
-    { id: 'q4', station: 'understand', type: 'choose', skill: 'details', indicator: 'direct', hintScene: 0,
+    { id: 'q4', station: 'understand', speaker: 'hamad', type: 'choose', skill: 'details', indicator: 'direct', hintScene: 0,
       prompt: '{أَكْمِلْ|أَكْمِلِي}: سَاعَدَ حَمَدٌ أُمَّهُ فِي...',
       answer: 'سَاعَدَ حَمَدٌ أُمَّهُ فِي غَسْلِ الْخِيَارِ وَالطَّمَاطِمِ بِالْمَاءِ النَّظِيفِ.',
       options: [{ art: 'washveg', t: 'غَسْلِ الْخِيَارِ وَالطَّمَاطِمِ', ok: true }, { art: 'knife', t: 'تَقْطِيعِ الْخَضْرَاوَاتِ بِالسِّكِّينِ' }, { art: 'rice', t: 'طَبْخِ الْأَرُزِّ' }] },
-    { id: 'q5', station: 'understand', type: 'choose', skill: 'details', indicator: 'direct', hintScene: 2,
+    { id: 'q5', station: 'understand', speaker: 'reem', type: 'choose', skill: 'details', indicator: 'direct', hintScene: 2,
       prompt: '{أَكْمِلْ|أَكْمِلِي}: أَضَافَ حَمَدٌ إِلَى السَّلَطَةِ قَلِيلًا مِنْ...',
       answer: 'أَضَافَ حَمَدٌ إِلَى السَّلَطَةِ قَلِيلًا مِنْ عَصِيرِ اللَّيْمُونِ وَزَيْتِ الزَّيْتُونِ.',
       options: [{ art: 'sugar', t: 'السُّكَّرِ' }, { art: 'lemon', t: 'عَصِيرِ اللَّيْمُونِ', ok: true }, { art: 'honey', t: 'الْعَسَلِ' }] },
-    { id: 'q6', station: 'understand', type: 'choose', skill: 'details', indicator: 'direct', hintScene: 3,
+    { id: 'q6', station: 'understand', speaker: 'hamad', type: 'choose', skill: 'details', indicator: 'direct', hintScene: 3,
       prompt: '{أَكْمِلْ|أَكْمِلِي}: زَيَّنَ حَمَدٌ أَطْبَاقَ السَّلَطَةِ بِـ...',
       answer: 'زَيَّنَ حَمَدٌ أَطْبَاقَ السَّلَطَةِ بِأَوْرَاقِ النَّعْنَاعِ الْخَضْرَاءِ.',
       options: [{ art: 'cream', t: 'الْقِشْدَةِ' }, { art: 'butter', t: 'الزُّبْدَةِ' }, { art: 'mint', t: 'أَوْرَاقِ النَّعْنَاعِ', ok: true }] },
-    { id: 'q7', station: 'understand', type: 'multi', skill: 'details', indicator: 'direct', hintScene: [0, 1], textOnly: true,
+    { id: 'q7', station: 'understand', speaker: 'reem', type: 'multi', skill: 'details', indicator: 'direct', hintScene: [0, 1], textOnly: true,
       prompt: '{ضَعْ|ضَعِي} عَلَامَةَ (صَحّ) أَمَامَ كُلِّ جُمْلَةٍ صَحِيحَةٍ.',
       answer: 'الْجُمْلَتَانِ الصَّحِيحَتَانِ: «قَطَّعَتِ الْأُمُّ الْخَضْرَاوَاتِ؛ لِأَنَّ حَمَدًا صَغِيرٌ»، وَ«سَاعَدَ حَمَدٌ أُمَّهُ فِي إِعْدَادِ طَعَامِ الْعَشَاءِ». أَمَّا «قَطَّعَ حَمَدٌ الْخِيَارَ وَالطَّمَاطِمَ بِنَفْسِهِ» فَخَطَأٌ؛ لِأَنَّ الْأُمَّ هِيَ الَّتِي قَطَّعَتْهُمَا.',
       options: [{ t: 'قَطَّعَتِ الْأُمُّ الْخَضْرَاوَاتِ؛ لِأَنَّ حَمَدًا صَغِيرٌ.', ok: true }, { t: 'قَطَّعَ حَمَدٌ الْخِيَارَ وَالطَّمَاطِمَ بِنَفْسِهِ.' }, { t: 'سَاعَدَ حَمَدٌ أُمَّهُ فِي إِعْدَادِ طَعَامِ الْعَشَاءِ.', ok: true }] },
-    { id: 'q8', station: 'understand', type: 'choose', skill: 'details', indicator: 'direct', hintScene: 1, textOnly: true,
+    { id: 'q8', station: 'understand', speaker: 'hamad', type: 'choose', skill: 'details', indicator: 'direct', hintScene: 1, textOnly: true,
       prompt: 'لِمَاذَا قَطَّعَتِ الْأُمُّ الْخَضْرَاوَاتِ بِنَفْسِهَا؟',
       answer: 'قَطَّعَتْهُمَا الْأُمُّ؛ لِأَنَّ حَمَدًا صَغِيرٌ، وَلَا يَسْتَخْدِمُ السِّكِّينَ الْحَادَّةَ.',
       options: [{ t: 'لِأَنَّ حَمَدًا صَغِيرٌ، وَالسِّكِّينَ حَادَّةٌ.', ok: true }, { t: 'لِأَنَّ حَمَدًا لَا يُحِبُّ الْخَضْرَاوَاتِ.' }, { t: 'لِأَنَّ حَمَدًا كَانَ يَلْعَبُ بِالْكُرَةِ.' }] },
-    { id: 'q9', station: 'understand', type: 'choose', skill: 'meaning', indicator: 'meaning', hintScene: [0, 3], textOnly: true,
+    { id: 'q9', station: 'understand', speaker: 'reem', type: 'choose', skill: 'meaning', indicator: 'meaning', hintScene: [0, 3], textOnly: true,
       prompt: 'عَمَّ يَتَحَدَّثُ النَّصُّ الْمَسْمُوعُ؟',
       answer: 'يَتَحَدَّثُ النَّصُّ عَنْ حَمَدٍ الَّذِي سَاعَدَ أُمَّهُ فِي إِعْدَادِ طَعَامِ الْعَشَاءِ، وَحَافَظَ عَلَى سَلَامَتِهِ فَلَمْ يَسْتَخْدِمِ السِّكِّينَ الْحَادَّةَ.',
       options: [{ t: 'عَنْ حَمَدٍ الَّذِي سَاعَدَ أُمَّهُ فِي إِعْدَادِ طَعَامِ الْعَشَاءِ.', ok: true }, { t: 'عَنْ حَمَدٍ الَّذِي طَبَخَ الْعَشَاءَ وَحْدَهُ.' }, { t: 'عَنْ رِحْلَةٍ إِلَى السُّوقِ لِشِرَاءِ الْخَضْرَاوَاتِ.' }] },
     // محطة التحدي
-    { id: 'y1', station: 'challenge', type: 'order', skill: 'sequence', indicator: null,
+    { id: 'y1', station: 'challenge', speaker: 'reem', type: 'order', skill: 'sequence', indicator: null,
       prompt: '{رَتِّبِ|رَتِّبِي} الصُّوَرَ بِحَسَبِ أَحْدَاثِ النَّصِّ: {اضْغَطْ|اضْغَطِي} عَلَى الصُّوَرِ بِالتَّرْتِيبِ.',
       answer: 'غَسَلَ حَمَدٌ الْخِيَارَ وَالطَّمَاطِمَ، ثُمَّ قَطَّعَتْهُمَا أُمُّهُ بِالسِّكِّينِ، ثُمَّ سَاعَدَهَا فِي وَضْعِ السَّلَطَةِ فِي أَطْبَاقٍ صَغِيرَةٍ.',
       items: ['book:k_p1', 'book:k_p2', 'book:k_p3'] },
-    { id: 'y2', station: 'challenge', type: 'choose', skill: 'characters', indicator: null, hintScene: 3,
+    { id: 'y2', station: 'challenge', speaker: 'hamad', type: 'choose', skill: 'characters', indicator: null, hintScene: 3,
       prompt: 'مَنْ قَالَ: «بَارَكَ اللَّهُ فِيكَ يَا حَمَدُ»؟',
       answer: 'قَالَتْهُ أُمُّ حَمَدٍ حِينَ شَكَرَتْهُ عَلَى مُسَاعَدَتِهِ.',
       options: [{ img: 'book:kc_mother', t: 'أُمُّ حَمَدٍ', ok: true }, { img: 'book:kc_hamad', t: 'حَمَدٌ' }, { img: 'book:rc_maha', t: 'الْمُعَلِّمَةُ مَهَا' }] },
-    { id: 'y3', station: 'challenge', type: 'multi', skill: 'time', indicator: 'time', hintScene: [0, 2], textOnly: true,
+    { id: 'y3', station: 'challenge', speaker: 'reem', type: 'multi', skill: 'time', indicator: 'time', hintScene: [0, 2], textOnly: true,
       prompt: '{اخْتَرِ|اخْتَارِي} الْعِبَارَاتِ الَّتِي تَدُلُّ عَلَى الزَّمَانِ فِي النَّصِّ.',
       answer: 'عِبَارَتَا الزَّمَانِ: فِي مَسَاءِ يَوْمِ الْجُمُعَةِ، وَبَعْدَ ذَلِكَ.',
       options: [{ t: 'فِي مَسَاءِ يَوْمِ الْجُمُعَةِ', ok: true }, { t: 'بِالْمَاءِ النَّظِيفِ' }, { t: 'بَعْدَ ذَلِكَ', ok: true }, { t: 'فِي أَطْبَاقٍ صَغِيرَةٍ' }, { t: 'بِالسِّكِّينِ' }, { t: 'فِي الْمَطْبَخِ' }] },
-    { id: 'y4', station: 'challenge', type: 'multi', skill: 'inference', indicator: null, hintScene: [0, 1],
+    { id: 'y4', station: 'challenge', speaker: 'hamad', type: 'multi', skill: 'inference', indicator: null, hintScene: [0, 1],
       prompt: '{اخْتَرِ|اخْتَارِي} الصُّوَرَ الَّتِي تَدُلُّ عَلَى عَادَاتٍ صِحِّيَّةٍ وَآمِنَةٍ.',
       answer: 'الْعَادَاتُ الصِّحِّيَّةُ وَالْآمِنَةُ: غَسْلُ الْخَضْرَاوَاتِ بِالْمَاءِ النَّظِيفِ، وَتَرْكُ السِّكِّينِ الْحَادَّةِ لِلْكِبَارِ، وَأَكْلُ السَّلَطَةِ. أَمَّا الْإِكْثَارُ مِنَ الْحَلْوَى وَلَمْسُ السِّكِّينِ الْحَادَّةِ فَعَادَتَانِ ضَارَّتَانِ.',
       options: [{ img: 'book:k_p1', t: 'غَسْلُ الْخَضْرَاوَاتِ بِالْمَاءِ', ok: true }, { art: 'sweets', t: 'الْإِكْثَارُ مِنَ الْحَلْوَى' }, { img: 'book:k_p2', t: 'تَرْكُ السِّكِّينِ لِلْكِبَارِ', ok: true }, { art: 'knife_touch', t: 'لَمْسُ السِّكِّينِ الْحَادَّةِ' }, { art: 'salad', t: 'أَكْلُ السَّلَطَةِ', ok: true }] },
-    { id: 'y5', station: 'challenge', type: 'choose', skill: 'vocabulary', indicator: null, hintScene: 3, textOnly: true,
+    { id: 'y5', station: 'challenge', speaker: 'reem', type: 'choose', skill: 'vocabulary', indicator: null, hintScene: 3, textOnly: true,
       prompt: '{أَكْمِلْ|أَكْمِلِي} كَلَامَ الْأُمِّ: «بَارَكَ اللَّهُ فِيكَ يَا حَمَدُ، أَنْتَ وَلَدٌ...»',
       answer: 'قَالَتِ الْأُمُّ: أَنْتَ وَلَدٌ مُتَعَاوِنٌ؛ لِأَنَّ حَمَدًا سَاعَدَهَا.',
       options: [{ t: 'مُتَعَاوِنٌ', ok: true }, { t: 'كَسُولٌ' }, { t: 'خَائِفٌ' }] },
-    { id: 'y6', station: 'challenge', type: 'tapseq', skill: 'instructions', indicator: null,
+    { id: 'y6', station: 'challenge', speaker: 'hamad', type: 'tapseq', skill: 'instructions', indicator: null,
       prompt: '{اسْتَمِعْ|اسْتَمِعِي} وَ{نَفِّذْ|نَفِّذِي}: {اضْغَطْ|اضْغَطِي} عَلَى الْخِيَارِ، ثُمَّ عَلَى اللَّيْمُونِ، ثُمَّ عَلَى النَّعْنَاعِ.',
       options: [{ art: 'tomato' }, { art: 'cucumber' }, { art: 'honey' }, { art: 'lemon' }, { art: 'mint' }, { art: 'sugar' }], seq: ['cucumber', 'lemon', 'mint'] },
-    { id: 'y7', station: 'challenge', type: 'build', skill: 'structure', indicator: null,
+    { id: 'y7', station: 'challenge', speaker: 'reem', type: 'build', skill: 'structure', indicator: null,
       prompt: '{كَوِّنْ|كَوِّنِي} جُمْلَةً: {رَتِّبِ|رَتِّبِي} الْكَلِمَاتِ.', words: ['غَسَلْتُ', 'الْخِيَارَ', 'بِالْمَاءِ', 'النَّظِيفِ'] },
-    { id: 'y8', station: 'challenge', type: 'build', skill: 'structure', indicator: null,
+    { id: 'y8', station: 'challenge', speaker: 'hamad', type: 'build', skill: 'structure', indicator: null,
       prompt: '{كَوِّنْ|كَوِّنِي} جُمْلَةً: {رَتِّبِ|رَتِّبِي} الْكَلِمَاتِ.', words: ['لا', 'أَسْتَخْدِمُ', 'السِّكِّينَ', 'الْحَادَّةَ'] },
   ],
   speaking: [
@@ -3549,7 +3573,7 @@ const OMMI_LESSON = {
    النص مبني على نص «في حب الوطن»، فاستُعملت تفاصيله (المطار، المهندس، شهران، البحرين) مموّهات.
    ========================================================================== */
 const RISALA_LESSON = {
-  id: 'risala', version: 3, builtin: true, published: true, order: 0.5,
+  id: 'risala', version: 3, forceFrom: 3, builtin: true, published: true, order: 0.5,
   title: 'الاستماع والتحدث: رسالة للوطن',
   short: 'رسالة للوطن',
   source: 'الوحدة الأولى: وطني — النص الثاني',
@@ -3594,69 +3618,69 @@ const RISALA_LESSON = {
   ],
   activities: [
     // محطة الفهم — أسئلة الكتاب المقترحة (v2، v3، v4، v6، v7) مع الشخصيات والأماكن والمعنى العام
-    { id: 'v1', station: 'understand', type: 'multi', skill: 'characters', indicator: 'chars', hintScene: [0, 2],
+    { id: 'v1', station: 'understand', speaker: 'reem', type: 'multi', skill: 'characters', indicator: 'chars', hintScene: [0, 2],
       prompt: 'مَنْ شَخْصِيَّاتُ النَّصِّ؟ {اخْتَرْ|اخْتَارِي} كُلَّ شَخْصِيَّةٍ {سَمِعْتَ|سَمِعْتِ} عَنْهَا.',
       answer: 'شَخْصِيَّاتُ النَّصِّ: سَالِمٌ، وَأُخْتُهُ سَارَةُ، وَالْأُمُّ مَوْزَةُ، وَالْأَبُ.',
       options: [{ img: 'book:vc_father', t: 'الْأَبُ', ok: true }, { img: 'book:c_grandpa_tight', t: 'الْجَدُّ' }, { img: 'book:vc_reem', t: 'سَارَةُ', ok: true }, { img: 'book:vc_mother', t: 'الْأُمُّ مَوْزَةُ', ok: true }, { img: 'book:c_arnoub', t: 'أَرْنُوبٌ' }, { img: 'book:vc_hamad', t: 'سَالِمٌ', ok: true }] },
-    { id: 'v2', station: 'understand', type: 'choose', skill: 'place', indicator: 'direct', hintScene: 0,
+    { id: 'v2', station: 'understand', speaker: 'hamad', type: 'choose', skill: 'place', indicator: 'direct', hintScene: 0,
       prompt: 'إِلَى أَيْنَ ذَهَبَ سَالِمٌ مَعَ أُسْرَتِهِ؟',
       answer: 'ذَهَبَ سَالِمٌ مَعَ أُسْرَتِهِ إِلَى مِينَاءِ الدَّوْحَةِ لِيُوَدِّعَ أَبَاهُ.',
       options: [{ art: 'port', t: 'إِلَى مِينَاءِ الدَّوْحَةِ', ok: true }, { art: 'airport', t: 'إِلَى الْمَطَارِ' }, { art: 'souq', t: 'إِلَى السُّوقِ' }, { art: 'school', t: 'إِلَى الْمَدْرَسَةِ' }] },
-    { id: 'v10', station: 'understand', type: 'choose', skill: 'time', indicator: 'time', hintScene: 0,
+    { id: 'v10', station: 'understand', speaker: 'reem', type: 'choose', skill: 'time', indicator: 'time', hintScene: 0,
       prompt: 'مَتَى ذَهَبَ سَالِمٌ لِيُوَدِّعَ أَبَاهُ؟',
       answer: 'ذَهَبَ سَالِمٌ لِيُوَدِّعَ أَبَاهُ فِي الصَّبَاحِ الْبَاكِرِ.',
       options: [{ art: 'morning', t: 'فِي الصَّبَاحِ الْبَاكِرِ', ok: true }, { art: 'noon', t: 'عِنْدَ الظُّهْرِ' }, { art: 'night', t: 'فِي اللَّيْلِ' }] },
-    { id: 'v3', station: 'understand', type: 'choose', skill: 'details', indicator: 'direct', hintScene: 1, textOnly: true,
+    { id: 'v3', station: 'understand', speaker: 'reem', type: 'choose', skill: 'details', indicator: 'direct', hintScene: 1, textOnly: true,
       prompt: 'لِمَاذَا بَكَتْ سَارَةُ؟',
       answer: 'بَكَتْ سَارَةُ؛ لِأَنَّهَا رَأَتْ وَالِدَهَا يَتَّجِهُ إِلَى السَّفِينَةِ.',
       options: [{ t: 'لِأَنَّهَا رَأَتْ وَالِدَهَا يَتَّجِهُ إِلَى السَّفِينَةِ.', ok: true }, { t: 'لِأَنَّهَا أَضَاعَتْ حَقِيبَتَهَا فِي الْمِينَاءِ.' }, { t: 'لِأَنَّهَا سَقَطَتْ عَلَى الْأَرْضِ.' }] },
-    { id: 'v4', station: 'understand', type: 'choose', skill: 'details', indicator: 'direct', hintScene: 0,
+    { id: 'v4', station: 'understand', speaker: 'hamad', type: 'choose', skill: 'details', indicator: 'direct', hintScene: 0,
       prompt: 'مَاذَا يَعْمَلُ وَالِدُ سَالِمٍ؟',
       answer: 'يَعْمَلُ وَالِدُ سَالِمٍ طَبِيبًا.',
       options: [{ art: 'engineer', t: 'يَعْمَلُ مُهَنْدِسًا' }, { art: 'doctor', t: 'يَعْمَلُ طَبِيبًا', ok: true }, { art: 'pilot', t: 'يَعْمَلُ طَيَّارًا' }] },
-    { id: 'v5', station: 'understand', type: 'choose', skill: 'details', indicator: null, hintScene: 1,
+    { id: 'v5', station: 'understand', speaker: 'reem', type: 'choose', skill: 'details', indicator: null, hintScene: 1,
       prompt: 'بِمَاذَا سَيُسَافِرُ الْأَبُ؟',
       answer: 'سَيُسَافِرُ الْأَبُ بِالسَّفِينَةِ؛ رَأَتْهُ سَارَةُ يَتَّجِهُ إِلَى السَّفِينَةِ.',
       options: [{ art: 'dhow', t: 'بِالسَّفِينَةِ', ok: true }, { art: 'plane', t: 'بِالطَّائِرَةِ' }, { art: 'car', t: 'بِالسَّيَّارَةِ' }] },
-    { id: 'v6', station: 'understand', type: 'choose', skill: 'details', indicator: 'direct', hintScene: 0, textOnly: true,
+    { id: 'v6', station: 'understand', speaker: 'hamad', type: 'choose', skill: 'details', indicator: 'direct', hintScene: 0, textOnly: true,
       prompt: 'لِمَاذَا سَيُسَافِرُ الْأَبُ؟',
       answer: 'سَيُسَافِرُ الْأَبُ فِي تَدْرِيبٍ طِبِّيٍّ؛ لِيَخْدُمَ وَطَنَهُ قَطَرَ.',
       options: [{ t: 'فِي تَدْرِيبٍ طِبِّيٍّ؛ لِيَخْدُمَ وَطَنَهُ قَطَرَ.', ok: true }, { t: 'لِيَتَعَلَّمَ خِبْرَاتٍ جَدِيدَةً فِي الْهَنْدَسَةِ.' }, { t: 'لِيَقْضِيَ إِجَازَةً مَعَ أَصْدِقَائِهِ.' }] },
-    { id: 'v7', station: 'understand', type: 'choose', skill: 'details', indicator: 'direct', hintScene: 2,
+    { id: 'v7', station: 'understand', speaker: 'reem', type: 'choose', skill: 'details', indicator: 'direct', hintScene: 2,
       prompt: 'كَمْ شَهْرًا سَيَغِيبُ الْأَبُ؟',
       answer: 'سَيَغِيبُ الْأَبُ ثَلَاثَةَ أَشْهُرٍ، ثُمَّ يَعُودُ بِعُلُومٍ تَنْفَعُ النَّاسَ.',
       options: [{ art: 'cal:2', t: 'شَهْرَيْنِ' }, { art: 'cal:3', t: 'ثَلَاثَةَ أَشْهُرٍ', ok: true }, { art: 'cal:5', t: 'خَمْسَةَ أَشْهُرٍ' }] },
-    { id: 'v8', station: 'understand', type: 'multi', skill: 'place', indicator: 'places', hintScene: 0,
+    { id: 'v8', station: 'understand', speaker: 'hamad', type: 'multi', skill: 'place', indicator: 'places', hintScene: 0,
       prompt: '{اخْتَرْ|اخْتَارِي} كُلَّ الْأَمَاكِنِ الَّتِي ذُكِرَتْ فِي النَّصِّ.',
       answer: 'الْأَمَاكِنُ فِي النَّصِّ: مِينَاءُ الدَّوْحَةِ، وَالْخَارِجُ، وَقَطَرُ.',
       options: [{ art: 'port', t: 'مِينَاءُ الدَّوْحَةِ', ok: true }, { art: 'airport', t: 'الْمَطَارُ' }, { art: 'globe', t: 'الْخَارِجُ', ok: true }, { art: 'flag_bh', t: 'مَمْلَكَةُ الْبَحْرَيْنِ' }, { art: 'flag_qa', t: 'قَطَرُ', ok: true }, { art: 'souq', t: 'السُّوقُ' }] },
-    { id: 'v9', station: 'understand', type: 'choose', skill: 'meaning', indicator: 'meaning', hintScene: [0, 2], textOnly: true,
+    { id: 'v9', station: 'understand', speaker: 'reem', type: 'choose', skill: 'meaning', indicator: 'meaning', hintScene: [0, 2], textOnly: true,
       prompt: 'مَا الْمَعْنَى الْعَامُّ لِلنَّصِّ؟',
       answer: 'الْمَعْنَى الْعَامُّ: الْأَبُ الطَّبِيبُ سَيُسَافِرُ لِيَخْدُمَ وَطَنَهُ قَطَرَ، وَالْأُسْرَةُ سَتَنْتَظِرُ عَوْدَتَهُ بِصَبْرٍ.',
       options: [{ t: 'الْأَبُ الطَّبِيبُ سَيُسَافِرُ لِيَخْدُمَ وَطَنَهُ قَطَرَ، وَالْأُسْرَةُ سَتَنْتَظِرُ عَوْدَتَهُ.', ok: true }, { t: 'سَتُسَافِرُ الْأُسْرَةُ كُلُّهَا فِي رِحْلَةٍ بَحْرِيَّةٍ لِلتَّسْلِيَةِ.' }, { t: 'الْأَبُ مُهَنْدِسٌ سَيُسَافِرُ إِلَى مَمْلَكَةِ الْبَحْرَيْنِ.' }] },
     // محطة التحدي
-    { id: 'vx1', station: 'challenge', type: 'order', skill: 'sequence', indicator: null,
+    { id: 'vx1', station: 'challenge', speaker: 'reem', type: 'order', skill: 'sequence', indicator: null,
       prompt: '{رَتِّبِ|رَتِّبِي} الصُّوَرَ بِحَسَبِ أَحْدَاثِ النَّصِّ: {اضْغَطْ|اضْغَطِي} عَلَى الصُّوَرِ بِالتَّرْتِيبِ.',
       answer: 'ذَهَبَ سَالِمٌ مَعَ أُسْرَتِهِ إِلَى الْمِينَاءِ، ثُمَّ بَكَتْ سَارَةُ حِينَ رَأَتْ وَالِدَهَا يَتَّجِهُ إِلَى السَّفِينَةِ، ثُمَّ طَمْأَنَتِ الْأُمُّ أَبْنَاءَهَا، ثُمَّ وَعَدَهُمُ الْأَبُ بِرِسَالَةٍ مُصَوَّرَةٍ.',
       items: ['book:v_p1', 'book:v_p2', 'book:v_p3', 'book:v_p4'] },
-    { id: 'vx2', station: 'challenge', type: 'choose', skill: 'characters', indicator: null, hintScene: 2,
+    { id: 'vx2', station: 'challenge', speaker: 'hamad', type: 'choose', skill: 'characters', indicator: null, hintScene: 2,
       prompt: 'مَنْ قَالَ: «لَا تَقْلَقُوا يَا أَحِبَّائِي»؟',
       answer: 'قَالَتْهُ الْأُمُّ مَوْزَةُ لِأَبْنَائِهَا بِحَنَانٍ.',
       options: [{ img: 'book:vc_father', t: 'الْأَبُ' }, { img: 'book:vc_mother', t: 'الْأُمُّ مَوْزَةُ', ok: true }, { img: 'book:vc_reem', t: 'سَارَةُ' }] },
-    { id: 'vx3', station: 'challenge', type: 'multi', skill: 'time', indicator: 'time', hintScene: [0, 2], textOnly: true,
+    { id: 'vx3', station: 'challenge', speaker: 'reem', type: 'multi', skill: 'time', indicator: 'time', hintScene: [0, 2], textOnly: true,
       prompt: '{اخْتَرِ|اخْتَارِي} الْعِبَارَاتِ الَّتِي تَدُلُّ عَلَى الزَّمَانِ فِي النَّصِّ.',
       answer: 'عِبَارَاتُ الزَّمَانِ: فِي الصَّبَاحِ الْبَاكِرِ، ثَلَاثَةَ أَشْهُرٍ، ثُمَّ.',
       options: [{ t: 'فِي الصَّبَاحِ الْبَاكِرِ', ok: true }, { t: 'إِلَى مِينَاءِ الدَّوْحَةِ' }, { t: 'ثَلَاثَةَ أَشْهُرٍ', ok: true }, { t: 'بِحَنَانٍ' }, { t: 'ثُمَّ', ok: true }, { t: 'طَبِيبًا' }] },
-    { id: 'vx5', station: 'challenge', type: 'choose', skill: 'details', indicator: null, hintScene: 3, textOnly: true,
+    { id: 'vx5', station: 'challenge', speaker: 'reem', type: 'choose', skill: 'details', indicator: null, hintScene: 3, textOnly: true,
       prompt: 'كَيْفَ سَيَعْرِفُ الْأَبْنَاءُ اسْمَ الْبَلَدِ؟',
       answer: 'سَيُرْسِلُ إِلَيْهِمْ أَبُوهُمْ رِسَالَةً مُصَوَّرَةً، وَيُخْبِرُهُمْ فِيهَا بِاسْمِ الْبَلَدِ.',
       options: [{ t: 'مِنْ صَدِيقِ الْأَبِ فِي الْمِينَاءِ.' }, { t: 'مِنْ رِسَالَةٍ مُصَوَّرَةٍ يُرْسِلُهَا إِلَيْهِمْ أَبُوهُمْ.', ok: true }, { t: 'مِنْ صُورَةٍ فِي الْكِتَابِ.' }] },
-    { id: 'vx6', station: 'challenge', type: 'tapseq', skill: 'instructions', indicator: null,
+    { id: 'vx6', station: 'challenge', speaker: 'hamad', type: 'tapseq', skill: 'instructions', indicator: null,
       prompt: '{اسْتَمِعْ|اسْتَمِعِي} وَ{نَفِّذْ|نَفِّذِي}: {اضْغَطْ|اضْغَطِي} عَلَى السَّفِينَةِ، ثُمَّ عَلَى عَلَمِ قَطَرَ، ثُمَّ عَلَى الطَّبِيبِ.',
       options: [{ art: 'plane' }, { art: 'doctor' }, { art: 'flag_bh' }, { art: 'dhow' }, { art: 'engineer' }, { art: 'flag_qa' }], seq: ['dhow', 'flag_qa', 'doctor'] },
-    { id: 'vx7', station: 'challenge', type: 'build', skill: 'structure', indicator: null,
+    { id: 'vx7', station: 'challenge', speaker: 'reem', type: 'build', skill: 'structure', indicator: null,
       prompt: '{كَوِّنْ|كَوِّنِي} جُمْلَةً: {رَتِّبِ|رَتِّبِي} الْكَلِمَاتِ.', words: ['ذَهَبَ', 'سَالِمٌ', 'إِلَى', 'الْمِينَاءِ'] },
-    { id: 'vx8', station: 'challenge', type: 'build', skill: 'structure', indicator: null,
+    { id: 'vx8', station: 'challenge', speaker: 'hamad', type: 'build', skill: 'structure', indicator: null,
       prompt: '{كَوِّنْ|كَوِّنِي} جُمْلَةً: {رَتِّبِ|رَتِّبِي} الْكَلِمَاتِ.', words: ['لا', 'تَقْلَقُوا', 'يا', 'أَحِبَّائِي'] },
   ],
   speaking: [
@@ -3744,7 +3768,7 @@ const RISALA_LESSON = {
    وخيارات الأسئلة عن هذين التفصيلين رسوم واضحة.
    ========================================================================== */
 const MOSAID_LESSON = {
-  id: 'mosaid', version: 3, builtin: true, published: true, order: 2.5,
+  id: 'mosaid', version: 3, forceFrom: 3, builtin: true, published: true, order: 2.5,
   title: 'الاستماع والتحدث: حمد.. المعلم المساعد',
   short: 'حمد.. المعلم المساعد',
   source: 'الوحدة الثانية: عالمي الصغير — النص الثاني',
@@ -3790,69 +3814,69 @@ const MOSAID_LESSON = {
   ],
   activities: [
     // محطة الفهم — أسئلة الكتاب: أولًا (h4، h5، h6، h7)، ثانيًا (h8)، ثالثًا (h9 والتحدي hx5)
-    { id: 'h1', station: 'understand', type: 'choose', skill: 'characters', indicator: null, hintScene: 0,
+    { id: 'h1', station: 'understand', speaker: 'reem', type: 'choose', skill: 'characters', indicator: null, hintScene: 0,
       prompt: 'مَنْ سَأَلَ الطَّلَبَةَ: «مَنْ تَخْتَارُونَ لِيَكُونَ الْمُعَلِّمَ الْمُسَاعِدَ؟»',
       answer: 'سَأَلَتْهُمُ الْمُعَلِّمَةُ نُورَةُ حِينَ دَخَلَتِ الصَّفَّ.',
       options: [{ img: 'book:hc_noura', t: 'الْمُعَلِّمَةُ نُورَةُ', ok: true }, { img: 'book:hc_hamad', t: 'حَمَدٌ' }, { img: 'book:hc_rashid', t: 'يُوسُفُ' }] },
-    { id: 'h2', station: 'understand', type: 'multi', skill: 'characters', indicator: 'chars', hintScene: [0, 1],
+    { id: 'h2', station: 'understand', speaker: 'hamad', type: 'multi', skill: 'characters', indicator: 'chars', hintScene: [0, 1],
       prompt: 'مَنْ شَخْصِيَّاتُ النَّصِّ؟ {اخْتَرْ|اخْتَارِي} كُلَّ شَخْصِيَّةٍ {سَمِعْتَ|سَمِعْتِ} عَنْهَا.',
       answer: 'شَخْصِيَّاتُ النَّصِّ: حَمَدٌ، وَالْمُعَلِّمَةُ نُورَةُ، وَزَمِيلُهُ يُوسُفُ.',
       options: [{ img: 'book:hc_hamad', t: 'حَمَدٌ', ok: true }, { img: 'book:rc_jasim', t: 'جَاسِمٌ' }, { img: 'book:hc_noura', t: 'الْمُعَلِّمَةُ نُورَةُ', ok: true }, { img: 'book:c_grandpa_tight', t: 'الْجَدُّ' }, { img: 'book:hc_rashid', t: 'يُوسُفُ', ok: true }, { img: 'book:c_arnoub', t: 'أَرْنُوبٌ' }] },
-    { id: 'h3', station: 'understand', type: 'choose', skill: 'place', indicator: 'places', hintScene: 0,
+    { id: 'h3', station: 'understand', speaker: 'reem', type: 'choose', skill: 'place', indicator: 'places', hintScene: 0,
       prompt: 'أَيْنَ حَدَثَتْ أَحْدَاثُ النَّصِّ؟',
       answer: 'حَدَثَتْ فِي الصَّفِّ؛ دَخَلَتِ الْمُعَلِّمَةُ نُورَةُ الصَّفَّ فِي صَبَاحِ يَوْمٍ دِرَاسِيٍّ نَشِيطٍ.',
       options: [{ art: 'classroom', t: 'فِي الصَّفِّ', ok: true }, { art: 'kitchen', t: 'فِي الْمَطْبَخِ' }, { art: 'garden', t: 'فِي الْحَدِيقَةِ' }, { art: 'port', t: 'فِي الْمِينَاءِ' }] },
-    { id: 'h4', station: 'understand', type: 'choose', skill: 'characters', indicator: 'direct', hintScene: 0,
+    { id: 'h4', station: 'understand', speaker: 'hamad', type: 'choose', skill: 'characters', indicator: 'direct', hintScene: 0,
       prompt: 'مَنْ هُوَ «الْمُعَلِّمُ الْمُسَاعِدُ» الَّذِي اخْتَارَهُ طَلَبَةُ الصَّفِّ؟',
       answer: 'أَجَابَ الطَّلَبَةُ بِصَوْتٍ وَاحِدٍ: نَخْتَارُ حَمَدًا.',
       options: [{ img: 'book:hc_rashid', t: 'يُوسُفُ' }, { img: 'book:hc_hamad', t: 'حَمَدٌ', ok: true }, { img: 'book:rc_jasim', t: 'جَاسِمٌ' }] },
-    { id: 'h5', station: 'understand', type: 'choose', skill: 'details', indicator: 'direct', hintScene: 1,
+    { id: 'h5', station: 'understand', speaker: 'reem', type: 'choose', skill: 'details', indicator: 'direct', hintScene: 1,
       prompt: 'مَاذَا حَمَلَ حَمَدٌ مَعَ زَمِيلِهِ يُوسُفَ؟',
       answer: 'حَمَلَ حَمَدٌ لَوْحَةَ الْحُرُوفِ مَعَ زَمِيلِهِ يُوسُفَ.',
-      options: [{ art: 'letterboard', t: 'لَوْحَةَ الْحُرُوفِ', ok: true }, { art: 'backpack', t: 'الْحَقِيبَةَ' }, { art: 'worksheet', t: 'أَوْرَاقَ الْعَمَلِ' }] },
-    { id: 'h6', station: 'understand', type: 'choose', skill: 'details', indicator: 'direct', hintScene: 2,
+      options: [{ art: 'letterboard', t: 'لَوْحَةَ الْحُرُوفِ', ok: true }, { art: 'backpack', t: 'الْحَقِيبَةَ' }, { art: 'worksheet', t: 'وَرَقَةَ الْعَمَلِ' }] },
+    { id: 'h6', station: 'understand', speaker: 'hamad', type: 'choose', skill: 'details', indicator: 'direct', hintScene: 2,
       prompt: 'مَاذَا وَزَّعَ حَمَدٌ عَلَى الْمَجْمُوعَاتِ؟',
       answer: 'وَزَّعَ حَمَدٌ أَقْلَامَ التَّلْوِينِ عَلَى الْمَجْمُوعَاتِ.',
       options: [{ art: 'worksheet', t: 'أَوْرَاقَ الْعَمَلِ' }, { art: 'crayons', t: 'أَقْلَامَ التَّلْوِينِ', ok: true }, { art: 'books', t: 'الْكُتُبَ' }] },
-    { id: 'h7', station: 'understand', type: 'choose', skill: 'details', indicator: 'direct', hintScene: 3, textOnly: true,
+    { id: 'h7', station: 'understand', speaker: 'reem', type: 'choose', skill: 'details', indicator: 'direct', hintScene: 3, textOnly: true,
       prompt: 'لِمَاذَا شَعَرَ حَمَدٌ بِالْفَخْرِ؟',
       answer: 'شَعَرَ حَمَدٌ بِالْفَخْرِ؛ لِأَنَّهُ سَاعَدَ زُمَلَاءَهُ وَمُعَلِّمَتَهُ.',
       options: [{ t: 'لِأَنَّهُ سَاعَدَ زُمَلَاءَهُ وَمُعَلِّمَتَهُ.', ok: true }, { t: 'لِأَنَّهُ فَازَ فِي مُسَابَقَةِ الرَّسْمِ.' }, { t: 'لِأَنَّهُ أَنْهَى وَاجِبَهُ وَحْدَهُ.' }] },
-    { id: 'h8', station: 'understand', type: 'multi', skill: 'details', indicator: 'direct', hintScene: [0, 2, 3], textOnly: true,
+    { id: 'h8', station: 'understand', speaker: 'hamad', type: 'multi', skill: 'details', indicator: 'direct', hintScene: [0, 2, 3], textOnly: true,
       prompt: '{ضَعْ|ضَعِي} عَلَامَةَ (صَحّ) أَمَامَ كُلِّ جُمْلَةٍ صَحِيحَةٍ.',
       answer: 'الْجُمَلُ الصَّحِيحَةُ: اسْمُ الْمُعَلِّمَةِ نُورَةُ، وَتَأَكَّدَ حَمَدٌ مِنْ نَظَافَةِ الطَّاوِلَاتِ، وَبِالتَّعَاوُنِ يَنْجَحُ صَفُّنَا. أَمَّا «قَامَ حَمَدٌ بِتَصْحِيحِ دَفَاتِرِ التَّلَامِيذِ» فَخَطَأٌ؛ لَمْ يَذْكُرْهُ النَّصُّ.',
       options: [{ t: 'اسْمُ الْمُعَلِّمَةِ فِي النَّصِّ هُوَ نُورَةُ.', ok: true }, { t: 'قَامَ حَمَدٌ بِتَصْحِيحِ دَفَاتِرِ التَّلَامِيذِ.' }, { t: 'تَأَكَّدَ حَمَدٌ مِنْ نَظَافَةِ الطَّاوِلَاتِ قَبْلَ النَّشَاطِ التَّالِي.', ok: true }, { t: 'بِالتَّعَاوُنِ يَنْجَحُ صَفُّنَا.', ok: true }] },
-    { id: 'h9', station: 'understand', type: 'choose', skill: 'meaning', indicator: 'meaning', hintScene: 3, textOnly: true,
+    { id: 'h9', station: 'understand', speaker: 'reem', type: 'choose', skill: 'meaning', indicator: 'meaning', hintScene: 3, textOnly: true,
       prompt: 'الْقِيمَةُ الَّتِي نَتَعَلَّمُهَا مِنَ النَّصِّ هِيَ:',
       answer: 'نَتَعَلَّمُ مِنَ النَّصِّ قِيمَةَ التَّعَاوُنِ؛ فَبِالتَّعَاوُنِ يَنْجَحُ صَفُّنَا.',
       options: [{ t: 'الصِّدْقُ' }, { t: 'التَّعَاوُنُ', ok: true }, { t: 'الشَّجَاعَةُ' }] },
     // محطة التحدي
-    { id: 'hx1', station: 'challenge', type: 'order', skill: 'sequence', indicator: null,
+    { id: 'hx1', station: 'challenge', speaker: 'reem', type: 'order', skill: 'sequence', indicator: null,
       prompt: '{رَتِّبِ|رَتِّبِي} الصُّوَرَ بِحَسَبِ أَحْدَاثِ النَّصِّ: {اضْغَطْ|اضْغَطِي} عَلَى الصُّوَرِ بِالتَّرْتِيبِ.',
       answer: 'اخْتَارَ الطَّلَبَةُ حَمَدًا، ثُمَّ حَمَلَ لَوْحَةَ الْحُرُوفِ مَعَ زَمِيلِهِ يُوسُفَ، ثُمَّ وَزَّعَ أَقْلَامَ التَّلْوِينِ عَلَى الْمَجْمُوعَاتِ.',
       items: ['book:h_p1', 'book:h_p3', 'book:h_p2'] },
-    { id: 'hx2', station: 'challenge', type: 'choose', skill: 'characters', indicator: null, hintScene: 3,
+    { id: 'hx2', station: 'challenge', speaker: 'hamad', type: 'choose', skill: 'characters', indicator: null, hintScene: 3,
       prompt: 'مَنْ قَالَ: «بَارَكَ اللَّهُ فِيكَ يَا حَمَدُ! بِالتَّعَاوُنِ يَنْجَحُ صَفُّنَا»؟',
       answer: 'قَالَتْهُ الْمُعَلِّمَةُ نُورَةُ لِحَمَدٍ.',
       options: [{ img: 'book:hc_rashid', t: 'يُوسُفُ' }, { img: 'book:hc_noura', t: 'الْمُعَلِّمَةُ نُورَةُ', ok: true }, { img: 'book:kc_mother', t: 'أُمُّ حَمَدٍ' }] },
-    { id: 'hx3', station: 'challenge', type: 'multi', skill: 'time', indicator: 'time', hintScene: [0, 2], textOnly: true,
+    { id: 'hx3', station: 'challenge', speaker: 'reem', type: 'multi', skill: 'time', indicator: 'time', hintScene: [0, 2], textOnly: true,
       prompt: '{اخْتَرِ|اخْتَارِي} الْعِبَارَاتِ الَّتِي تَدُلُّ عَلَى الزَّمَانِ فِي النَّصِّ.',
       answer: 'عِبَارَاتُ الزَّمَانِ: فِي صَبَاحِ يَوْمٍ دِرَاسِيٍّ نَشِيطٍ، ثُمَّ، قَبْلَ النَّشَاطِ التَّالِي.',
       options: [{ t: 'فِي صَبَاحِ يَوْمٍ دِرَاسِيٍّ نَشِيطٍ', ok: true }, { t: 'بِصَوْتٍ وَاحِدٍ' }, { t: 'ثُمَّ', ok: true }, { t: 'بِسُرُورٍ' }, { t: 'قَبْلَ النَّشَاطِ التَّالِي', ok: true }, { t: 'عَلَى الْمَجْمُوعَاتِ' }] },
-    { id: 'hx4', station: 'challenge', type: 'multi', skill: 'details', indicator: null, hintScene: [1, 2],
+    { id: 'hx4', station: 'challenge', speaker: 'hamad', type: 'multi', skill: 'details', indicator: null, hintScene: [1, 2],
       prompt: '{اخْتَرِ|اخْتَارِي} الْأَعْمَالَ الَّتِي قَامَ بِهَا حَمَدٌ فِي النَّصِّ.',
       answer: 'حَمَلَ حَمَدٌ لَوْحَةَ الْحُرُوفِ مَعَ يُوسُفَ، وَوَزَّعَ أَقْلَامَ التَّلْوِينِ، وَتَأَكَّدَ مِنْ نَظَافَةِ الطَّاوِلَاتِ. وَلَمْ يُصَحِّحِ الدَّفَاتِرَ، وَلَمْ يَسْقِ النَّبَاتَاتِ.',
       options: [{ art: 'letterboard', t: 'حَمْلُ لَوْحَةِ الْحُرُوفِ', ok: true }, { art: 'grading', t: 'تَصْحِيحُ الدَّفَاتِرِ' }, { art: 'crayons', t: 'تَوْزِيعُ أَقْلَامِ التَّلْوِينِ', ok: true }, { art: 'water', t: 'سَقْيُ النَّبَاتَاتِ' }, { art: 'cleantable', t: 'التَّأَكُّدُ مِنْ نَظَافَةِ الطَّاوِلَاتِ', ok: true }] },
-    { id: 'hx5', station: 'challenge', type: 'choose', skill: 'vocabulary', indicator: null, hintScene: 3, textOnly: true,
+    { id: 'hx5', station: 'challenge', speaker: 'reem', type: 'choose', skill: 'vocabulary', indicator: null, hintScene: 3, textOnly: true,
       prompt: 'شَعَرَ حَمَدٌ عِنْدَمَا سَاعَدَ الْآخَرِينَ بِـ...',
       answer: 'شَعَرَ حَمَدٌ بِالْفَخْرِ عِنْدَمَا سَاعَدَ زُمَلَاءَهُ وَمُعَلِّمَتَهُ.',
       options: [{ t: 'الْحُزْنِ' }, { t: 'التَّعَبِ' }, { t: 'الْفَخْرِ', ok: true }] },
-    { id: 'hx6', station: 'challenge', type: 'tapseq', skill: 'instructions', indicator: null,
+    { id: 'hx6', station: 'challenge', speaker: 'hamad', type: 'tapseq', skill: 'instructions', indicator: null,
       prompt: '{اسْتَمِعْ|اسْتَمِعِي} وَ{نَفِّذْ|نَفِّذِي}: {اضْغَطْ|اضْغَطِي} عَلَى لَوْحَةِ الْحُرُوفِ، ثُمَّ عَلَى أَقْلَامِ التَّلْوِينِ، ثُمَّ عَلَى الطَّاوِلَةِ.',
       options: [{ art: 'books' }, { art: 'cleantable' }, { art: 'ball' }, { art: 'letterboard' }, { art: 'backpack' }, { art: 'crayons' }], seq: ['letterboard', 'crayons', 'cleantable'] },
-    { id: 'hx7', station: 'challenge', type: 'build', skill: 'structure', indicator: null,
+    { id: 'hx7', station: 'challenge', speaker: 'reem', type: 'build', skill: 'structure', indicator: null,
       prompt: '{كَوِّنْ|كَوِّنِي} جُمْلَةً: {رَتِّبِ|رَتِّبِي} الْكَلِمَاتِ.', words: ['حَمَلَ', 'حَمَدٌ', 'لَوْحَةَ', 'الْحُرُوفِ'] },
-    { id: 'hx8', station: 'challenge', type: 'build', skill: 'structure', indicator: null,
+    { id: 'hx8', station: 'challenge', speaker: 'hamad', type: 'build', skill: 'structure', indicator: null,
       prompt: '{كَوِّنْ|كَوِّنِي} جُمْلَةً: {رَتِّبِ|رَتِّبِي} الْكَلِمَاتِ.', words: ['شَعَرَ', 'حَمَدٌ', 'بِالْفَخْرِ'] },
   ],
   speaking: [
@@ -3938,7 +3962,7 @@ const MOSAID_LESSON = {
    والأم اسمها عائشة، والمكان صريح «في المطبخ»، والعسل قبل السكب، والخاتمة «عصيرك لذيذ ومفيد».
    ========================================================================== */
 const ASIR_LESSON = {
-  id: 'asir', version: 3, builtin: true, published: true, order: 3.5,
+  id: 'asir', version: 3, forceFrom: 3, builtin: true, published: true, order: 3.5,
   title: 'الاستماع والتحدث: مريم والعصير الطازج',
   short: 'مريم والعصير الطازج',
   source: 'الوحدة الثالثة: صحتي — النص الثاني',
@@ -3981,73 +4005,73 @@ const ASIR_LESSON = {
   ],
   activities: [
     // محطة الفهم — أسئلة الكتاب: الاختيار (j4، j5، j6)، وعلامة الصح (j7)، مع الشخصيات والمكانين والمعنى العام
-    { id: 'j1', station: 'understand', type: 'choose', skill: 'characters', indicator: null, hintScene: 0,
+    { id: 'j1', station: 'understand', speaker: 'reem', type: 'choose', skill: 'characters', indicator: null, hintScene: 0,
       prompt: 'مَنْ عَادَ مِنَ الْعَمَلِ ظُهْرًا؟',
       answer: 'عَادَ وَالِدُ مَرْيَمَ مِنَ الْعَمَلِ ظُهْرًا.',
       options: [{ img: 'book:jc_father', t: 'وَالِدُ مَرْيَمَ', ok: true }, { img: 'book:jc_mother', t: 'الْأُمُّ عَائِشَةُ' }, { img: 'book:jc_reem', t: 'مَرْيَمُ' }] },
-    { id: 'j2', station: 'understand', type: 'multi', skill: 'characters', indicator: 'chars', hintScene: [0, 3],
+    { id: 'j2', station: 'understand', speaker: 'hamad', type: 'multi', skill: 'characters', indicator: 'chars', hintScene: [0, 3],
       prompt: 'مَنْ شَخْصِيَّاتُ النَّصِّ؟ {اخْتَرْ|اخْتَارِي} كُلَّ شَخْصِيَّةٍ {سَمِعْتَ|سَمِعْتِ} عَنْهَا.',
       answer: 'شَخْصِيَّاتُ النَّصِّ: مَرْيَمُ، وَأُمُّهَا عَائِشَةُ، وَوَالِدُهَا.',
       options: [{ img: 'book:jc_reem', t: 'مَرْيَمُ', ok: true }, { img: 'book:kc_hamad', t: 'حَمَدٌ' }, { img: 'book:jc_mother', t: 'الْأُمُّ عَائِشَةُ', ok: true }, { img: 'book:c_grandpa_tight', t: 'الْجَدُّ' }, { img: 'book:jc_father', t: 'الْأَبُ', ok: true }, { img: 'book:c_arnoub', t: 'أَرْنُوبٌ' }] },
-    { id: 'j3', station: 'understand', type: 'choose', skill: 'place', indicator: 'places', hintScene: 0,
+    { id: 'j3', station: 'understand', speaker: 'reem', type: 'choose', skill: 'place', indicator: 'places', hintScene: 0,
       prompt: 'مِنْ أَيْنَ عَادَ وَالِدُ مَرْيَمَ؟',
       answer: 'عَادَ وَالِدُ مَرْيَمَ مِنَ الْعَمَلِ.',
       options: [{ art: 'office', t: 'مِنَ الْعَمَلِ', ok: true }, { art: 'souq', t: 'مِنَ السُّوقِ' }, { art: 'airport', t: 'مِنَ الْمَطَارِ' }, { art: 'garden', t: 'مِنَ الْحَدِيقَةِ' }] },
-    { id: 'j10', station: 'understand', type: 'choose', skill: 'place', indicator: 'places', hintScene: 1,
+    { id: 'j10', station: 'understand', speaker: 'hamad', type: 'choose', skill: 'place', indicator: 'places', hintScene: 1,
       prompt: 'أَيْنَ عَصَرَتْ مَرْيَمُ الْبُرْتُقَالَ؟',
       answer: 'عَصَرَتْ مَرْيَمُ الْبُرْتُقَالَ فِي الْمَطْبَخِ.',
       options: [{ art: 'kitchen', t: 'فِي الْمَطْبَخِ', ok: true }, { art: 'classroom', t: 'فِي الصَّفِّ' }, { art: 'garden', t: 'فِي الْحَدِيقَةِ' }] },
-    { id: 'j4', station: 'understand', type: 'choose', skill: 'details', indicator: 'direct', hintScene: 1,
+    { id: 'j4', station: 'understand', speaker: 'hamad', type: 'choose', skill: 'details', indicator: 'direct', hintScene: 1,
       prompt: '{أَكْمِلْ|أَكْمِلِي}: «سَاعَدَتْ مَرْيَمُ أُمَّهَا فِي...»',
       answer: 'سَاعَدَتْ مَرْيَمُ أُمَّهَا فِي عَصْرِ الْبُرْتُقَالِ؛ فَعَصَرَتْهُ بِإِشْرَافِهَا.',
       options: [{ art: 'juicer', t: 'عَصْرِ الْبُرْتُقَالِ', ok: true }, { art: 'cutorange', t: 'تَقْطِيعِ الْبُرْتُقَالِ' }, { art: 'dishes', t: 'غَسْلِ الْأَطْبَاقِ' }] },
-    { id: 'j5', station: 'understand', type: 'choose', skill: 'details', indicator: 'direct', hintScene: 2,
+    { id: 'j5', station: 'understand', speaker: 'reem', type: 'choose', skill: 'details', indicator: 'direct', hintScene: 2,
       prompt: '{أَكْمِلْ|أَكْمِلِي}: «أَضَافَتْ مَرْيَمُ إِلَى الْعَصِيرِ مِلْعَقَةً مِنَ...»',
       answer: 'أَضَافَتْ مَرْيَمُ إِلَى الْعَصِيرِ مِلْعَقَةً صَغِيرَةً مِنَ الْعَسَلِ.',
       options: [{ art: 'salt', t: 'الْمِلْحِ' }, { art: 'honey', t: 'الْعَسَلِ', ok: true }, { art: 'butter', t: 'الزُّبْدَةِ' }] },
-    { id: 'j6', station: 'understand', type: 'choose', skill: 'details', indicator: 'direct', hintScene: 2,
+    { id: 'j6', station: 'understand', speaker: 'hamad', type: 'choose', skill: 'details', indicator: 'direct', hintScene: 2,
       prompt: '{أَكْمِلْ|أَكْمِلِي}: «زَيَّنَتْ مَرْيَمُ الْأَكْوَابَ بِـ...»',
       answer: 'زَيَّنَتْ مَرْيَمُ الْأَكْوَابَ بِشَرَائِحِ الْبُرْتُقَالِ.',
       options: [{ art: 'mint', t: 'أَوْرَاقِ النَّعْنَاعِ' }, { art: 'orangeslices', t: 'شَرَائِحِ الْبُرْتُقَالِ', ok: true }, { art: 'strawberry', t: 'حَبَّاتِ الْفَرَاوِلَةِ' }] },
-    { id: 'j7', station: 'understand', type: 'multi', skill: 'details', indicator: 'direct', hintScene: [0, 1], textOnly: true,
+    { id: 'j7', station: 'understand', speaker: 'reem', type: 'multi', skill: 'details', indicator: 'direct', hintScene: [0, 1], textOnly: true,
       prompt: '{ضَعْ|ضَعِي} عَلَامَةَ (صَحّ) أَمَامَ كُلِّ جُمْلَةٍ صَحِيحَةٍ.',
       answer: 'الْجُمْلَتَانِ الصَّحِيحَتَانِ: «قَطَّعَتِ الْأُمُّ الْبُرْتُقَالَ بِالسِّكِّينِ»، وَ«عَصَرَتْ مَرْيَمُ الْبُرْتُقَالَ بِإِشْرَافِ أُمِّهَا». أَمَّا «أَعَدَّتْ مَرْيَمُ الْعَصِيرَ لِأَخِيهَا الصَّغِيرِ» فَخَطَأٌ؛ لِأَنَّهَا أَعَدَّتْهُ لِوَالِدِهَا.',
       options: [{ t: 'قَطَّعَتِ الْأُمُّ الْبُرْتُقَالَ بِالسِّكِّينِ.', ok: true }, { t: 'عَصَرَتْ مَرْيَمُ الْبُرْتُقَالَ بِإِشْرَافِ أُمِّهَا.', ok: true }, { t: 'أَعَدَّتْ مَرْيَمُ الْعَصِيرَ لِأَخِيهَا الصَّغِيرِ.' }] },
-    { id: 'j8', station: 'understand', type: 'choose', skill: 'details', indicator: 'direct', hintScene: 0,
+    { id: 'j8', station: 'understand', speaker: 'hamad', type: 'choose', skill: 'details', indicator: 'direct', hintScene: 0,
       prompt: 'لِمَنْ أَعَدَّتْ مَرْيَمُ الْعَصِيرَ؟',
       answer: 'أَعَدَّتْ مَرْيَمُ الْعَصِيرَ لِوَالِدِهَا حِينَ عَادَ مِنَ الْعَمَلِ.',
       options: [{ img: 'book:kc_hamad', t: 'لِأَخِيهَا' }, { img: 'book:jc_father', t: 'لِوَالِدِهَا', ok: true }, { img: 'book:c_grandpa_tight', t: 'لِجَدِّهَا' }] },
-    { id: 'j9', station: 'understand', type: 'choose', skill: 'meaning', indicator: 'meaning', hintScene: [1, 3], textOnly: true,
+    { id: 'j9', station: 'understand', speaker: 'reem', type: 'choose', skill: 'meaning', indicator: 'meaning', hintScene: [1, 3], textOnly: true,
       prompt: 'عَمَّ يَتَحَدَّثُ النَّصُّ الْمَسْمُوعُ؟',
       answer: 'يَتَحَدَّثُ النَّصُّ عَنْ مَرْيَمَ الَّتِي سَاعَدَتْ أُمَّهَا فِي إِعْدَادِ عَصِيرٍ لَذِيذٍ وَمُفِيدٍ لِوَالِدِهَا بِأَمَانٍ، فَفَرِحَ وَشَكَرَهَا.',
       options: [{ t: 'عَنْ مَرْيَمَ الَّتِي سَاعَدَتْ أُمَّهَا فِي إِعْدَادِ عَصِيرِ الْبُرْتُقَالِ لِوَالِدِهَا.', ok: true }, { t: 'عَنْ مَرْيَمَ الَّتِي ذَهَبَتْ إِلَى السُّوقِ لِشِرَاءِ الْبُرْتُقَالِ.' }, { t: 'عَنِ الْأَبِ الَّذِي أَعَدَّ الْعَصِيرَ وَحْدَهُ.' }] },
     // محطة التحدي
-    { id: 'jx1', station: 'challenge', type: 'order', skill: 'sequence', indicator: null,
+    { id: 'jx1', station: 'challenge', speaker: 'reem', type: 'order', skill: 'sequence', indicator: null,
       prompt: '{رَتِّبِ|رَتِّبِي} الصُّوَرَ بِحَسَبِ أَحْدَاثِ النَّصِّ: {اضْغَطْ|اضْغَطِي} عَلَى الصُّوَرِ بِالتَّرْتِيبِ.',
       answer: 'أَرَادَتْ مَرْيَمُ أَنْ تُسَاعِدَ أُمَّهَا، ثُمَّ عَصَرَتِ الْبُرْتُقَالَ بِإِشْرَافِهَا، ثُمَّ أَضَافَتِ الْعَسَلَ وَسَكَبَتِ الْعَصِيرَ فِي الْأَكْوَابِ، ثُمَّ فَرِحَ وَالِدُهَا وَشَكَرَهَا.',
       items: ['book:j_p1', 'book:j_p2', 'book:j_p3', 'book:j_p4'] },
-    { id: 'jx2', station: 'challenge', type: 'choose', skill: 'characters', indicator: null, hintScene: 3,
+    { id: 'jx2', station: 'challenge', speaker: 'hamad', type: 'choose', skill: 'characters', indicator: null, hintScene: 3,
       prompt: 'مَنْ قَالَ: «شُكْرًا لَكِ يَا مَرْيَمُ! عَصِيرُكِ لَذِيذٌ وَمُفِيدٌ»؟',
       answer: 'قَالَهُ وَالِدُ مَرْيَمَ حِينَ فَرِحَ بِالْعَصِيرِ.',
       options: [{ img: 'book:jc_mother', t: 'الْأُمُّ عَائِشَةُ' }, { img: 'book:jc_father', t: 'الْأَبُ', ok: true }, { img: 'book:kc_hamad', t: 'حَمَدٌ' }] },
-    { id: 'jx3', station: 'challenge', type: 'choose', skill: 'time', indicator: 'time', hintScene: 0,
+    { id: 'jx3', station: 'challenge', speaker: 'reem', type: 'choose', skill: 'time', indicator: 'time', hintScene: 0,
       prompt: 'مَتَى عَادَ وَالِدُ مَرْيَمَ مِنَ الْعَمَلِ؟',
       answer: 'عَادَ وَالِدُ مَرْيَمَ مِنَ الْعَمَلِ ظُهْرًا.',
       options: [{ art: 'morning', t: 'صَبَاحًا' }, { art: 'noon', t: 'ظُهْرًا', ok: true }, { art: 'night', t: 'لَيْلًا' }] },
-    { id: 'jx4', station: 'challenge', type: 'multi', skill: 'details', indicator: null, hintScene: [1, 2],
+    { id: 'jx4', station: 'challenge', speaker: 'hamad', type: 'multi', skill: 'details', indicator: null, hintScene: [1, 2],
       prompt: '{اخْتَرِ|اخْتَارِي} الْأَعْمَالَ الَّتِي قَامَتْ بِهَا مَرْيَمُ.',
       answer: 'عَصَرَتْ مَرْيَمُ الْبُرْتُقَالَ، وَسَكَبَتِ الْعَصِيرَ فِي الْأَكْوَابِ، وَزَيَّنَتْهَا بِشَرَائِحِ الْبُرْتُقَالِ. أَمَّا تَقْطِيعُ الْبُرْتُقَالِ بِالسِّكِّينِ فَقَامَتْ بِهِ الْأُمُّ، وَلَمْ يَذْكُرِ النَّصُّ غَسْلَ الْأَطْبَاقِ.',
       options: [{ art: 'juicer', t: 'عَصْرُ الْبُرْتُقَالِ', ok: true }, { art: 'cutorange', t: 'تَقْطِيعُ الْبُرْتُقَالِ بِالسِّكِّينِ' }, { img: 'book:j_p3', t: 'سَكْبُ الْعَصِيرِ فِي الْأَكْوَابِ', ok: true }, { art: 'dishes', t: 'غَسْلُ الْأَطْبَاقِ' }, { art: 'orangeslices', t: 'تَزْيِينُ الْأَكْوَابِ بِشَرَائِحِ الْبُرْتُقَالِ', ok: true }] },
-    { id: 'jx5', station: 'challenge', type: 'choose', skill: 'vocabulary', indicator: null, hintScene: 1, textOnly: true,
+    { id: 'jx5', station: 'challenge', speaker: 'reem', type: 'choose', skill: 'vocabulary', indicator: null, hintScene: 1, textOnly: true,
       prompt: 'عَصَرَتْ مَرْيَمُ الْبُرْتُقَالَ «بِإِشْرَافِ أُمِّهَا». مَا مَعْنَى «بِإِشْرَافِ أُمِّهَا»؟',
       answer: 'مَعْنَاهَا: وَأُمُّهَا مَعَهَا تُرَاقِبُهَا وَتُسَاعِدُهَا؛ حَتَّى تَبْقَى آمِنَةً.',
       options: [{ t: 'وَحْدَهَا دُونَ أُمِّهَا.' }, { t: 'وَأُمُّهَا مَعَهَا تُرَاقِبُهَا وَتُسَاعِدُهَا.', ok: true }, { t: 'وَأُمُّهَا خَارِجَ الْبَيْتِ.' }] },
-    { id: 'jx6', station: 'challenge', type: 'tapseq', skill: 'instructions', indicator: null,
+    { id: 'jx6', station: 'challenge', speaker: 'hamad', type: 'tapseq', skill: 'instructions', indicator: null,
       prompt: '{اسْتَمِعْ|اسْتَمِعِي} وَ{نَفِّذْ|نَفِّذِي}: {اضْغَطْ|اضْغَطِي} عَلَى الْبُرْتُقَالِ، ثُمَّ عَلَى الْعَصَّارَةِ، ثُمَّ عَلَى الْعَسَلِ.',
       options: [{ art: 'salt' }, { art: 'orange' }, { art: 'mint' }, { art: 'honey' }, { art: 'strawberry' }, { art: 'juicer' }], seq: ['orange', 'juicer', 'honey'] },
-    { id: 'jx7', station: 'challenge', type: 'build', skill: 'structure', indicator: null,
+    { id: 'jx7', station: 'challenge', speaker: 'reem', type: 'build', skill: 'structure', indicator: null,
       prompt: '{كَوِّنْ|كَوِّنِي} جُمْلَةً: {رَتِّبِ|رَتِّبِي} الْكَلِمَاتِ.', words: ['سَكَبَتْ', 'مَرْيَمُ', 'الْعَصِيرَ', 'بِهُدُوءٍ'] },
-    { id: 'jx8', station: 'challenge', type: 'build', skill: 'structure', indicator: null,
+    { id: 'jx8', station: 'challenge', speaker: 'hamad', type: 'build', skill: 'structure', indicator: null,
       prompt: '{كَوِّنْ|كَوِّنِي} جُمْلَةً: {رَتِّبِ|رَتِّبِي} الْكَلِمَاتِ.', words: ['شُكْرًا', 'لَكِ', 'يا', 'مَرْيَمُ'] },
   ],
   speaking: [
@@ -4215,6 +4239,9 @@ const LISTEN_IND = OBS_SCALE.listening.items.map((x) => x.id);
 /* المهارة القديمة ← مؤشر السلم (للدروس المعدّلة التي لم يُحدَّد فيها المؤشر) */
 const SKILL_TO_IND = { characters: 'chars', place: 'places', time: 'time', events: 'direct', details: 'direct', meaning: 'meaning' };
 const indicatorOf = (a) => (a.indicator !== undefined ? a.indicator : SKILL_TO_IND[a.skill] || null);
+/** صوت النشاط (ريم أو حمد) في محطتي الفهم والتحدي: المثبَّت فيه (speaker)، وإلا بالتناوب حسب موضعه في المحطة.
+    التثبيت يبقي لكل سؤال صوته وتسجيلاته إذا أُضيف سؤال قبله أو حُذف. */
+const actVoice = (a, i) => (a && (a.speaker === 'reem' || a.speaker === 'hamad') ? a.speaker : i % 2 ? 'hamad' : 'reem');
 
 const SKILL_NAMES = {
   characters: 'تمييز الشخصيات', place: 'تحديد المكان', time: 'تحديد الزمان', events: 'فهم الأحداث', sequence: 'ترتيب الأحداث',
@@ -5379,7 +5406,9 @@ const PronLex = {
 };
 /** عبارات اختبار النطق: جمل من المحتوى تغطي ما يخطئ فيه محرك الصوت عادة
    (الكلمتان «إجابة» و«جديدة»، والشدة، والتنوين، وهمزة الوصل، والمبني للمجهول، وحروف الإطباق، والوقف على المخاطَبة) */
-const PRON_TARGETS = ['إِجَابَةٌ صَحِيحَةٌ', 'مِنْ جَدِيدٍ', 'خِبْرَاتٍ جَدِيدَةً', 'أَحْسَنْتَ', 'فَخُورٌ بِكَ', 'بِالسِّكِّينِ', 'اخْتَرِ الْعِبَارَاتِ', 'ذُكِرَتْ', 'أَحْسَنْتِ', 'فَخُورَةٌ بِكِ', 'هَذِهِ هِيَ', 'ثَوْبًا أَبْيَضَ', 'الصَّغِيرَةُ رِيمُ', 'يَوْمَ الْجُمُعَةِ', 'سَبَبُ بُكَاءِ', 'السَّلَامُ عَلَيْكُمْ', 'ثَلَاثَةَ أَشْهُرٍ', 'حَافَظَتْ'];
+const PRON_TARGETS = ['إِجَابَةٌ صَحِيحَةٌ', 'مِنْ جَدِيدٍ', 'خِبْرَاتٍ جَدِيدَةً', 'أَحْسَنْتَ', 'فَخُورٌ بِكَ', 'بِالسِّكِّينِ', 'اخْتَرِ الْعِبَارَاتِ', 'ذُكِرَتْ', 'أَحْسَنْتِ', 'فَخُورَةٌ بِكِ', 'هَذِهِ هِيَ', 'ثَوْبًا أَبْيَضَ', 'الصَّغِيرَةُ رِيمُ', 'يَوْمَ الْجُمُعَةِ', 'لِمَاذَا بَكَتْ رِيمُ', 'السَّلَامُ عَلَيْكُمْ', 'ثَلَاثَةَ أَشْهُرٍ', 'حَافَظَتْ',
+  // من نصوص الإصدار 1.9: الأسماء الجديدة، والكلمة المصحّحة «الْخَضْرَاوَات»، والوصل بعد حرفي عطف وجر
+  'الْخَضْرَاوَاتِ', 'الْأُمُّ مَوْزَةُ', 'أُمَّهَا عَائِشَةَ', 'يَتَّجِهُ إِلَى السَّفِينَةِ', 'بِإِشْرَافِ أُمِّهَا', 'سَأَنْتَظِرُكَ يَا أَبِي', 'رِسَالَةً مُصَوَّرَةً', 'بِالتَّعَاوُنِ يَنْجَحُ صَفُّنَا'];
 function pronTestPhrases(items) {
   const out = [], seen = new Set();
   for (const t of PRON_TARGETS) {
@@ -5401,8 +5430,8 @@ const VOICE_IDENTITY = {
 const VOICE_RULES = 'للجميع: عربية فصحى بلا لهجة؛ القاف «ق» والجيم «ج» والذال والثاء والظاء والضاد بمخارجها؛ الحركات كما هي مكتوبة، والوقف بالسكون آخر الجملة؛ لا تمطيط ولا «لغة أطفال» مبالغ فيها.';
 /** جمل اختبار الأداء: ست لكل شخصية، فيها «إجابة» و«جديدة» والتعجب والفرح والسؤال والتشجيع */
 const CASTING_LINES = {
-  hamad: ['رَائِعٌ! إِجَابَةٌ صَحِيحَةٌ.', 'حَاوِلْ مِنْ جَدِيدٍ، أَنْتَ قَادِرٌ!', 'مَا مِهْنَةُ الْأَبِ؟', 'مَا أَرْوَعَ الْبَحْرَ!', 'هَلْ أَنْتُمْ مُسْتَعِدُّونَ؟', 'سَافَرَ الْأَبُ لِيَتَعَلَّمَ خِبْرَاتٍ جَدِيدَةً تَنْفَعُ وَطَنَهُ.'],
-  reem: ['أَحْسَنْتِ! أَنَا فَخُورَةٌ بِكِ.', 'اخْتَارِي الْإِجَابَةَ الصَّحِيحَةَ.', 'لِمَاذَا سَافَرَ الْأَبُ؟', 'يَا لَهُ مِنْ صَقْرٍ جَمِيلٍ!', 'هَذِهِ مَحَطَّتُكِ الْجَدِيدَةُ!', 'حَاوِلِي مِنْ جَدِيدٍ، أَنْتِ قَادِرَةٌ!'],
+  hamad: ['رَائِعٌ! إِجَابَةٌ صَحِيحَةٌ.', 'حَاوِلْ مِنْ جَدِيدٍ، أَنْتَ قَادِرٌ!', 'مَاذَا يَعْمَلُ وَالِدُ سَالِمٍ؟', 'مَا أَرْوَعَ الْبَحْرَ!', 'هَلْ أَنْتُمْ مُسْتَعِدُّونَ؟', 'سَيُسَافِرُ الْأَبُ لِيَتَعَلَّمَ خِبْرَاتٍ جَدِيدَةً تَنْفَعُ وَطَنَهُ.'],
+  reem: ['أَحْسَنْتِ! أَنَا فَخُورَةٌ بِكِ.', 'اخْتَارِي الْإِجَابَةَ الصَّحِيحَةَ.', 'لِمَاذَا سَيُسَافِرُ الْأَبُ؟', 'يَا لَهُ مِنْ صَقْرٍ جَمِيلٍ!', 'هَذِهِ مَحَطَّتُكِ الْجَدِيدَةُ!', 'حَاوِلِي مِنْ جَدِيدٍ، أَنْتِ قَادِرَةٌ!'],
 };
 /**
  * نص الأداء (CSV يفتح في Excel). opts.role: شخصية واحدة؛ opts.casting: جمل اختبار الأداء وحدها.
@@ -5411,7 +5440,7 @@ const CASTING_LINES = {
 function voiceScriptCSV(groups, opts = {}) {
   const q = (v) => '"' + String(v == null ? '' : v).replace(/"/g, '""') + '"';
   const roles = opts.role ? [opts.role] : opts.casting ? ['reem', 'hamad'] : ['reem', 'hamad', 'narrator'];
-  const rows = [q('فصاحة — نص الأداء' + (opts.casting ? ': اختبار الأداء' : opts.role ? ': ' + (ROLE_NAMES[opts.role] || opts.role) : ''))];
+  const rows = [q('فصاحة — نص الأداء' + (opts.casting ? ': اختبار الأداء' : opts.role ? ': ' + (ROLE_NAMES[opts.role] || opts.role) : '') + (opts.label ? ' — ' + opts.label : ''))];
   roles.forEach((r) => rows.push(q(VOICE_IDENTITY[r] || '')));
   rows.push(q(VOICE_RULES), '');
   rows.push(['المعرف', 'المجموعة', 'النوع', 'الصوت', 'ملاحظة', 'النص', 'الأداء المطلوب', 'اسم الملف'].map(q).join(','));
@@ -6956,7 +6985,7 @@ App.views['student-lesson'] = {
     const a = acts[st.idx];
     const as = st.a[a.id] || (st.a[a.id] = { attempts: 0, solved: false, picked: [], seq: [], built: [], revealed: false, wrong: null });
     const prompt = gt(a.prompt);
-    const who = st.idx % 2 ? 'hamad' : 'reem';
+    const who = actVoice(a, st.idx);
     let body = '';
     if (a.type === 'choose') {
       const opts = shuffleStable(a.options.map((o, i) => ({ ...o, i })), a.id + s.id);
@@ -7016,7 +7045,7 @@ App.views['student-lesson'] = {
     const s = Auth.student, { L, a } = this.currentAct(), as = this.st.a[a.id];
     as.attempts++;
     await Store.logResult(Object.assign({ studentId: s.id, lessonId: L.id, activityId: a.id, skill: a.skill, indicator: indicatorOf(a), correct, attempt: as.attempts, station: this.st.station }, extra || {}));
-    const who = this.st.idx % 2 ? 'hamad' : 'reem';
+    const who = actVoice(a, this.st.idx);
     if (correct || reveal || as.attempts >= 3) {
       as.solved = true;
       const stars = correct ? Math.max(1, 4 - as.attempts) : 1;
@@ -7182,7 +7211,7 @@ App.views['student-lesson'] = {
       TTS.stop();
       if (this.st.idx >= acts.length - 1) return this.finishStation();
       this.st.idx++; SFX.play('whoosh'); await App.refresh();
-      const { a } = this.currentAct(); setTimeout(() => App.current === this && TTS.speak(gt(a.prompt), { role: this.st.idx % 2 ? 'hamad' : 'reem' }), 350);
+      const { a } = this.currentAct(); setTimeout(() => App.current === this && TTS.speak(gt(a.prompt), { role: actVoice(a, this.st.idx) }), 350);
     },
     restart() { this.st.idx = 0; this.st.a = {}; this.st.finished = false; App.refresh(); },
     level(el) { this.st.level = Number(el.dataset.l); SFX.play('tap'); App.refresh(); },
@@ -7190,7 +7219,7 @@ App.views['student-lesson'] = {
   mount() {
     const st = this.st; if (!st) return;
     if ((st.station === 'understand' || st.station === 'challenge') && !st.finished) {
-      const { a } = this.currentAct(); if (a && !(st.a[a.id] && st.a[a.id].attempts)) setTimeout(() => App.current === this && TTS.speak(gt(a.prompt), { role: st.idx % 2 ? 'hamad' : 'reem' }), 500);
+      const { a } = this.currentAct(); if (a && !(st.a[a.id] && st.a[a.id].attempts)) setTimeout(() => App.current === this && TTS.speak(gt(a.prompt), { role: actVoice(a, st.idx) }), 500);
     }
   },
   unmount() { this._run = null; TTS.stop(); },
@@ -9259,7 +9288,7 @@ function voicePhrases(genders) {
     const acts = mk('acts-' + L.id, `${name}: الأسئلة والخيارات`, 'puzzle');
     for (const stId of ['understand', 'challenge']) {
       L.activities.filter((a) => a.station === stId).forEach((a, i) => {
-        const who = i % 2 ? 'hamad' : 'reem';
+        const who = actVoice(a, i);
         both(acts, a.prompt, who, 'سؤال', 'question');
         if ((a.type === 'choose' || a.type === 'multi') && !a.imageOnly) (a.options || []).forEach((o) => o.t && add(acts, o.t, who, 'خيار', 'option'));
         if (a.answer) both(acts, a.answer, who, 'الإجابة النموذجية', 'answer');
@@ -9346,7 +9375,7 @@ App.views['teacher-voices'] = {
       return html`<div class="vrow ${e ? (e.ok === false ? 'pending' : 'done') : ''}">
         <div class="vtext read">${it.text}</div>
         <div class="vstyle">${icon('lightbulb')}<span><b>${sty.label || ''}:</b> ${sty.note || ''}</span></div>
-        <div class="vmeta"><span class="chip">${ROLE_NAMES[it.role] || ''}</span>${it.note ? html`<span class="chip gray">${it.note}</span>` : ''}${stat}${(m && m.fl ? m.fl : []).map((f) => html`<span class="chip red">${icon('alert')}${VOICE_FLAGS[f] || f}</span>`)}</div>
+        <div class="vmeta"><span class="chip">${ROLE_NAMES[it.role] || ''}</span>${it.note ? html`<span class="chip gray">${it.note}</span>` : ''}${stat}${e && e.revoc && e.ok === false ? html`<span class="chip red">${icon('alert')}تغيّر ضبط كلمة في العبارة: استمعي إليه قبل اعتماده</span>` : ''}${(m && m.fl ? m.fl : []).map((f) => html`<span class="chip red">${icon('alert')}${VOICE_FLAGS[f] || f}</span>`)}</div>
         <div class="vacts"><button class="btn sm" data-act="vplay" data-i="${i}" aria-label="استماع">${icon('play')}استماع</button>${e && e.ok === false ? html`<button class="btn sm green" data-act="vok" data-i="${i}">${icon('check')}اعتماد</button>` : ''}<button class="btn sm ${e ? '' : 'primary'}" data-act="vrec" data-i="${i}">${icon('mic')}${e ? 'إعادة التسجيل' : 'تسجيل'}</button><label class="btn sm ghost" title="رفع ملف صوتي لهذه العبارة">${icon('upload')}<input type="file" accept="audio/*" hidden data-change="vup" data-i="${i}"></label>${e ? html`<button class="btn sm ghost" data-act="vdel" data-i="${i}" aria-label="حذف المقطع">${icon('trash')}</button>` : ''}</div>
       </div>`;
     };
@@ -9488,19 +9517,22 @@ App.views['teacher-voices'] = {
     async vscript() {
       const groups = this._groups;
       const count = (r) => groups.reduce((a, g) => a + g.items.filter((it) => !r || it.role === r).length, 0);
+      const missing = () => groups.map((g) => Object.assign({}, g, { items: g.items.filter((it) => this.status(it) === 'none') })).filter((g) => g.items.length);
+      const nMissing = missing().reduce((a, g) => a + g.items.length, 0);
       let pick = 'all';
       const v = await openModal({
         title: 'نص الأداء',
         body: html`<p>جدول يفتح في Excel، فيه هوية الصوت وقواعد النطق، ثم كل عبارة بمعرّفها واسم ملفها وطريقة أدائها. سلّمي لكل مؤدٍّ نص شخصيته.</p>
-          <div class="seg" id="vs-pick" style="flex-wrap:wrap;margin-top:10px">${[['all', `كل العبارات (${count()})`], ['reem', `ريم (${count('reem')})`], ['hamad', `حمد (${count('hamad')})`], ['narrator', `الراوي (${count('narrator')})`], ['casting', 'اختبار الأداء (12 جملة)']].map(([k, l]) => html`<button type="button" class="${k === 'all' ? 'on' : ''}" data-k="${k}">${l}</button>`)}</div>
-          <p class="help" style="margin-top:10px">«اختبار الأداء» ست جمل لكل شخصية، فيها «إِجَابَةٌ» و«جَدِيدَةٌ»، تسمعينها من كل مؤدٍّ قبل اختياره.</p>`,
+          <div class="seg" id="vs-pick" style="flex-wrap:wrap;margin-top:10px">${[['all', `كل العبارات (${count()})`], ['missing', `ما بلا صوت (${nMissing})`], ['reem', `ريم (${count('reem')})`], ['hamad', `حمد (${count('hamad')})`], ['narrator', `الراوي (${count('narrator')})`], ['casting', 'اختبار الأداء (12 جملة)']].map(([k, l]) => html`<button type="button" class="${k === 'all' ? 'on' : ''}" data-k="${k}">${l}</button>`)}</div>
+          <p class="help" style="margin-top:10px">«ما بلا صوت» العبارات التي لا مقطع لها في المكتبة بعد، ومنها ما تغيّر نصه في الدروس؛ فيُسجَّل وحده دون إعادة تسجيل ما سبق. و«اختبار الأداء» ست جمل لكل شخصية، فيها «إِجَابَةٌ» و«جَدِيدَةٌ»، تسمعينها من كل مؤدٍّ قبل اختياره.</p>`,
         onMount: (m) => { $('#vs-pick', m).onclick = (e) => { const b = e.target.closest('button[data-k]'); if (!b) return; pick = b.dataset.k; $$('#vs-pick button', m).forEach((x) => x.classList.toggle('on', x === b)); }; },
         actions: [{ label: 'تنزيل', value: 'go', cls: 'primary' }, { label: 'إلغاء', value: null }],
       });
       if (v !== 'go') return;
-      const opts = pick === 'casting' ? { casting: true } : pick === 'all' ? {} : { role: pick };
-      const suffix = pick === 'all' ? '' : '-' + (pick === 'casting' ? 'اختبار-الأداء' : ROLE_NAMES[pick]);
-      downloadBlobLocal(voiceScriptCSV(groups, opts), `نص-الأداء-فصاحة${suffix}.csv`);
+      if (pick === 'missing' && !nMissing) return toast('لكل العبارات مقاطع في المكتبة؛ لا شيء ينقص.', 'ok');
+      const opts = pick === 'casting' ? { casting: true } : pick === 'missing' ? { label: 'ما بلا صوت' } : pick === 'all' ? {} : { role: pick };
+      const suffix = pick === 'all' ? '' : '-' + (pick === 'casting' ? 'اختبار-الأداء' : pick === 'missing' ? 'ما-بلا-صوت' : ROLE_NAMES[pick]);
+      downloadBlobLocal(voiceScriptCSV(pick === 'missing' ? missing() : groups, opts), `نص-الأداء-فصاحة${suffix}.csv`);
       toast('نُزّل «نص الأداء»: يفتح في Excel، وفيه هوية الصوت ومعرّف كل عبارة واسم ملفها وطريقة أدائها.', 'ok', 5000);
     },
     async vpack() {
