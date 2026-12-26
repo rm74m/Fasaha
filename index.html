@@ -1127,17 +1127,17 @@ img.falcon { display: block; width: 120px; height: auto; aspect-ratio: 1; object
 
 /* ---------- أصوات المنصة ---------- */
 .vlist { display: grid; gap: 8px; }
-.vrow { display: grid; grid-template-columns: 1fr auto; grid-template-areas: "t a" "s a" "m a"; gap: 6px 14px; align-items: center; padding: 10px 14px; border: 1px solid var(--line); border-radius: 14px; background: #fff; }
-.vrow.done { border-color: var(--green-200, #bfe3d3); background: linear-gradient(0deg, rgba(44,159,114,.05), rgba(44,159,114,.05)), #fff; }
+.vrow, .srow { display: grid; grid-template-columns: 1fr auto; grid-template-areas: "t a" "s a" "m a"; gap: 6px 14px; align-items: center; padding: 10px 14px; border: 1px solid var(--line); border-radius: 14px; background: #fff; }
+.vrow.done, .srow.done { border-color: var(--green-200, #bfe3d3); background: linear-gradient(0deg, rgba(44,159,114,.05), rgba(44,159,114,.05)), #fff; }
 .vrow.pending { border-color: #b9dbe1; background: linear-gradient(0deg, rgba(23,104,119,.05), rgba(23,104,119,.05)), #fff; }
-.vrow .vtext { grid-area: t; font-size: 1.18rem; line-height: 1.9; }
-.vrow .vstyle { grid-area: s; display: flex; gap: 6px; align-items: flex-start; font-size: .84rem; color: var(--text-2); line-height: 1.6; }
-.vrow .vstyle .icon { width: 15px; height: 15px; flex: none; margin-top: 3px; color: var(--gold-600); }
-.vrow .vstyle b { color: var(--violet-700); }
-.vrow .vmeta { grid-area: m; display: flex; gap: 6px; flex-wrap: wrap; }
-.vrow .vacts { grid-area: a; display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+.vrow .vtext, .srow .vtext { grid-area: t; font-size: 1.18rem; line-height: 1.9; }
+.vrow .vstyle, .srow .vstyle { grid-area: s; display: flex; gap: 6px; align-items: flex-start; font-size: .84rem; color: var(--text-2); line-height: 1.6; }
+.vrow .vstyle .icon, .srow .vstyle .icon { width: 15px; height: 15px; flex: none; margin-top: 3px; color: var(--gold-600); }
+.vrow .vstyle b, .srow .vstyle b { color: var(--violet-700); }
+.vrow .vmeta, .srow .vmeta { grid-area: m; display: flex; gap: 6px; flex-wrap: wrap; }
+.vrow .vacts, .srow .vacts { grid-area: a; display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
 .vgroups button small { opacity: .7; margin-inline-start: 4px; }
-@media (max-width: 720px) { .vrow { grid-template-columns: 1fr; grid-template-areas: "t" "s" "m" "a"; } .vrow .vacts { justify-content: flex-start; } }
+@media (max-width: 720px) { .vrow, .srow { grid-template-columns: 1fr; grid-template-areas: "t" "s" "m" "a"; } .vrow .vacts, .srow .vacts { justify-content: flex-start; } }
 .vrow.now { outline: 3px solid var(--gold-400, #e2b24a); outline-offset: 1px; }
 .btn[aria-disabled="true"] { opacity: .55; }
 /* اختبار النطق ومعجم النطق */
@@ -1216,7 +1216,7 @@ const ICONS = {"home":"<path d=\"M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8\"/><
 
 /* ===== 01-utils.js ===== */
 /** رقم إصدار المنصة: يظهر في تذييل الصفحة الرئيسية وفي أدوات الاختبار */
-const FASAHA_VERSION = '1.9';
+const FASAHA_VERSION = '1.9.1';
 /* ==========================================================================
    أدوات عامة
    ========================================================================== */
@@ -1758,6 +1758,7 @@ const Store = {
     await this.ensureBuiltinLessons();
     if ((d.kv.schema || 1) < DATA_SCHEMA) await this.migrateScale();
     if (this.mode === 'demo' && !d.kv.demoSeeded) await seedDemoData(this);
+    if (typeof SFX !== 'undefined') SFX.loadCustom().catch(() => {}); // المؤثرات الخارجية التي رفعتها المعلمة
   },
   /** ترحيل البيانات إلى السلّم الثلاثي: لا يُحذف أي تقييم معتمد؛ تبقى الدرجات السابقة مرجعًا بعلامة «السلم السابق» */
   async migrateScale() {
@@ -1841,6 +1842,24 @@ const Store = {
     if (this.data.kv.mediaMeta && this.data.kv.mediaMeta[id]) { delete this.data.kv.mediaMeta[id]; this._saveSoon('mediaMeta'); }
     if (typeof Voice !== 'undefined') Voice.forget(id);
     await this.db.delete('media', id);
+  },
+  /* المؤثرات الصوتية الخارجية: ملف ترفعه المعلمة بدل نغمة مركّبة (الإجابة الصحيحة، الاحتفال، جرس المشهد…).
+     يُحفظ مع الوسائط، فيُنقل في النسخة الاحتياطية وفي حزمة الأصوات، وتعود النغمة الأصلية بحذفه */
+  sfxCustom(name) { const m = this.data.kv.sfxCustom; return (m && m[name]) || null; },
+  async setSfxCustom(name, blob, info = {}) {
+    const old = this.sfxCustom(name); if (old) await this.deleteMedia(old.id);
+    const id = await this.putMedia(blob, 'sfx');
+    const m = Object.assign({}, this.data.kv.sfxCustom || {});
+    m[name] = { id, at: Date.now(), off: info.off || 0, dur: info.dur || 0, gain: info.gain || 1, file: String(info.file || '').slice(0, 80) };
+    await this.setKV('sfxCustom', m);
+    if (typeof SFX !== 'undefined') await SFX.loadCustom();
+  },
+  async removeSfxCustom(name) {
+    const old = this.sfxCustom(name); if (!old) return;
+    await this.deleteMedia(old.id);
+    const m = Object.assign({}, this.data.kv.sfxCustom || {}); delete m[name];
+    await this.setKV('sfxCustom', m);
+    if (typeof SFX !== 'undefined') await SFX.loadCustom();
   },
   /* معاملات معالجة الصوت لكل ملف (القص والكسب ومناطق الكلام) — تُحسب مرة وتُحفظ */
   mediaMeta(id) { const m = this.data.kv.mediaMeta; return (m && m[id]) || null; },
@@ -4426,9 +4445,39 @@ const OBS_PHASES = [['pre', 'قبلي'], ['w1', 'الأسبوع 1'], ['w2', 'ا�
    الصوت: المؤثرات، القراءة الآلية، التسجيل الحقيقي، التفريغ الحي، المشغّل
    ========================================================================== */
 
-/* ---------- المؤثرات الصوتية (مُركّبة عبر Web Audio دون ملفات خارجية) ---------- */
+/* ---------- المؤثرات الصوتية (مُركّبة عبر Web Audio؛ ولكل مؤثر أن يُستبدل بملف خارجي ترفعه المعلمة) ---------- */
+const SFX_MAX_SEC = 6; // أطول مؤثر خارجي يُقبل بعد قص الصمت من طرفيه
+/** المؤثرات التي يسمعها الطالب: الاسم الظاهر للمعلمة ومتى يُسمع (لكل منها أن يُستبدل بملف خارجي) */
+const SFX_LABELS = {
+  correct: ['الإجابة الصحيحة', 'بعد كل إجابة صحيحة'],
+  star: ['النجمة', 'عند كسب نجمة، بعد نغمة الإجابة الصحيحة'],
+  retry: ['المحاولة مرة أخرى', 'بعد إجابة غير صحيحة: نغمة ناعمة تدعو إلى المحاولة'],
+  celebrate: ['الاحتفال', 'عند إنهاء مهمة أو محطة أو درس'],
+  open: ['فتح محطة جديدة', 'مع تنبيه المحطة التي فُتحت'],
+  whoosh: ['الانتقال', 'عند الانتقال إلى السؤال التالي أو إلى محطة'],
+  tap: ['النقرة', 'عند الضغط على البطاقات والكلمات'],
+  recStart: ['بدء التسجيل', 'عند بدء تسجيل صوت الطالب'],
+  recStop: ['إيقاف التسجيل', 'عند انتهاء التسجيل'],
+  chime: ['جرس المشهد', 'في بداية مشاهد القصص'],
+  birds: ['العصافير', 'مؤثر مشهد في القصص'],
+  ball: ['الكرة', 'مؤثر مشهد في القصص'],
+  water: ['الماء', 'مؤثر مشهد في القصص'],
+};
 const SFX = {
   ctx: null, busyUntil: 0,
+  custom: {}, _customSig: '', // اسم المؤثر ← مقطع مفكوك من ملف المعلمة
+  /** يفك ملفات المؤثرات الخارجية مرة واحدة (عند بدء المنصة وبعد كل رفع أو استعادة) */
+  async loadCustom() {
+    const m = (Store.data && Store.data.kv.sfxCustom) || {};
+    const sig = Object.keys(m).sort().map((k) => k + ':' + m[k].id).join('|');
+    if (sig === this._customSig) return;
+    this._customSig = sig;
+    const next = {};
+    for (const [name, e] of Object.entries(m)) {
+      try { const row = await Store.db.get('media', e.id); if (row && row.blob) next[name] = await sfxDecode(row.blob); } catch (err) { /* ملف تالف: تبقى النغمة الأصلية */ }
+    }
+    this.custom = next;
+  },
   ensure() {
     if (!this.ctx) {
       const C = window.AudioContext || window.webkitAudioContext;
@@ -4461,9 +4510,19 @@ const SFX = {
   },
   /* مدة كل نغمة: يُؤخَّر الكلام حتى تنتهي فلا تغطي أول كلمة */
   DUR: { correct: 0.5, retry: 0.5, star: 0.38, celebrate: 1.1, tap: 0.08, recStart: 0.3, recStop: 0.3, whoosh: 0.35, birds: 0.8, chime: 1, ball: 0.7, water: 0.9, unlock: 0.55, open: 0.5 },
-  play(name, delay = 0) {
-    if (!this.on) return 0;
+  play(name, delay = 0, opts = {}) {
+    if (!this.on && !opts.force) return 0; // force: معاينة المعلمة في صفحة الأصوات ولو كانت المؤثرات مطفأة
     const c = this.ensure(); if (!c) return 0;
+    const cb = opts.builtin ? null : this.custom[name], info = cb && Store.data ? (Store.data.kv.sfxCustom || {})[name] : null;
+    if (cb && info) {
+      const s = c.createBufferSource(), g = c.createGain();
+      s.buffer = cb; g.gain.value = info.gain || 1;
+      s.connect(g); g.connect(this.out());
+      const off = Math.min(info.off || 0, Math.max(0, cb.duration - 0.05)), dur = Math.max(0.05, Math.min(info.dur || cb.duration, cb.duration - off, SFX_MAX_SEC));
+      s.start(c.currentTime + delay, off, dur);
+      this.busyUntil = Math.max(this.busyUntil, c.currentTime + delay + dur);
+      return delay + dur;
+    }
     const T = (f, t0, dur, o) => this.tone(f, t0 + delay, dur, o);
     switch (name) {
       case 'correct': T(523, 0, 0.14); T(659, 0.09, 0.14); T(784, 0.18, 0.28, { gain: 0.18 }); break;
@@ -4488,6 +4547,30 @@ const SFX = {
     return d;
   },
 };
+
+/** يفك ملفًا صوتيًا إلى مقطع قابل للتشغيل، بسياق غير متصل إن أمكن فلا يحتاج إلى لمسة من المستخدم */
+async function sfxDecode(blob) {
+  const buf = await blob.arrayBuffer();
+  const O = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+  const ctx = O ? new O(1, 1, 44100) : SFX.ensure();
+  if (!ctx) throw new Error('no-audio');
+  return await new Promise((res, rej) => { try { const p = ctx.decodeAudioData(buf.slice(0), res, rej); if (p && p.then) p.then(res, rej); } catch (e) { rej(e); } });
+}
+/** يحلل مؤثرًا خارجيًا: يقص الصمت من طرفيه، ويقيس طوله، ويحسب كسبًا يجعل ارتفاعه قريبًا من النغمات الأصلية */
+function sfxAnalyze(b) {
+  const n = b.length, ch = b.numberOfChannels, d = new Float32Array(n);
+  for (let c = 0; c < ch; c++) { const x = b.getChannelData(c); for (let i = 0; i < n; i++) d[i] += x[i] / ch; }
+  let peak = 0; for (let i = 0; i < n; i++) peak = Math.max(peak, Math.abs(d[i]));
+  if (peak < 0.003) return { silent: true };
+  const th = Math.max(0.003, peak * 0.02); // نحو 34 ديسيبل تحت القمة
+  let a = 0; while (a < n && Math.abs(d[a]) < th) a++;
+  let z = n - 1; while (z > a && Math.abs(d[z]) < th) z--;
+  const sr = b.sampleRate, off = Math.max(0, a - Math.round(sr * 0.01)), end = Math.min(n, z + Math.round(sr * 0.06));
+  let sq = 0; for (let i = off; i < end; i++) sq += d[i] * d[i];
+  const rms = Math.sqrt(sq / Math.max(1, end - off));
+  const gain = Math.max(0.05, Math.min(4, 0.07 / Math.max(rms, 1e-4), 0.35 / peak));
+  return { silent: false, off: off / sr, dur: (end - off) / sr, gain: Math.round(gain * 1000) / 1000, total: b.duration };
+}
 
 /* ---------- تهيئة النص للقراءة الفصيحة ----------
    القارئ المتمكن يقف على آخر الكلمة قبل الفاصلة والنقطة (الوقف بالسكون):
@@ -5461,7 +5544,13 @@ async function exportVoicePack() {
     const row = await Store.db.get('media', e.id); if (!row) continue;
     items.push({ text: e.text, src: e.src || 'teacher', ok: e.ok !== false, kind: e.kind || '', role: e.role || '', at: e.at, meta: Store.mediaMeta(e.id), type: row.type, data: await blobToDataURL(row.blob) });
   }
-  return new Blob([JSON.stringify({ format: 'fasaha-voices', v: 1, at: Date.now(), items })], { type: 'application/json' });
+  // المؤثرات الخارجية التي رفعتها المعلمة تنتقل مع الحزمة أيضًا
+  const sfx = [];
+  for (const [name, e] of Object.entries(Store.data.kv.sfxCustom || {})) {
+    const row = await Store.db.get('media', e.id); if (!row) continue;
+    sfx.push({ name, off: e.off, dur: e.dur, gain: e.gain, file: e.file, type: row.type, data: await blobToDataURL(row.blob) });
+  }
+  return new Blob([JSON.stringify({ format: 'fasaha-voices', v: 1, at: Date.now(), items, sfx })], { type: 'application/json' });
 }
 async function importVoicePack(file) {
   const d = JSON.parse(await file.text());
@@ -5473,6 +5562,12 @@ async function importVoicePack(file) {
     await Store.setVoiceClip(it.text, blob, { meta: it.meta && it.meta.v === 1 ? it.meta : null, src: it.src, ok: it.ok, kind: it.kind, role: it.role, batch: true });
     n++;
   }
+  let m = 0;
+  for (const x of Array.isArray(d.sfx) ? d.sfx : []) {
+    if (!x || !SFX_LABELS[x.name] || !x.data) continue;
+    await Store.setSfxCustom(x.name, await dataURLToBlob(x.data), x); m++;
+  }
+  importVoicePack.lastSfx = m;
   await Store.flushKV();
   return n;
 }
@@ -6344,7 +6439,7 @@ async function boot() {
   const start = location.hash.slice(1);
   const name = start && App.views[start] ? start : Auth.role === 'student' ? 'student-home' : Auth.role === 'teacher' ? 'teacher-dashboard' : 'home';
   await App.go(name, {}, { replace: true });
-  window.__fasaha = { App, Store, Auth, TTS, artSVG, analyzeSignal, analyzeTranscript, suggestIndicators, levelFromCount, levelFromQuestions, levelFromAvg, lessonListening, listeningStats, speakingStats, arCount, voiceKey, ttsPrepare, Voice, AudioBus, SFX, Player, PhraseIndex, phraseId, measureLUFS, kWeightCoefs, wsolaStretch, speechRegions, analyzeVoiceBuffer, analyzeVoiceBlob, renderVoiceChain, clipWordTimes, voicePhrases, pilotPhrases, VoiceProviders, generateVoices, voiceScriptCSV, exportVoicePack, importVoicePack, AudioUnlock, VOICE_STYLE, decodeAudio, tashkeelComplete, tashkeelWord, tashkeelCheck, tashkeelReport, tashkeelIPA, tashkeelForSpeech, genderWords, PronLex: typeof PronLex !== 'undefined' ? PronLex : null, version: FASAHA_VERSION + '.0' };
+  window.__fasaha = { App, Store, Auth, TTS, artSVG, analyzeSignal, analyzeTranscript, suggestIndicators, levelFromCount, levelFromQuestions, levelFromAvg, lessonListening, listeningStats, speakingStats, arCount, voiceKey, ttsPrepare, Voice, AudioBus, SFX, SFX_LABELS, Player, PhraseIndex, phraseId, measureLUFS, kWeightCoefs, wsolaStretch, speechRegions, analyzeVoiceBuffer, analyzeVoiceBlob, renderVoiceChain, clipWordTimes, voicePhrases, pilotPhrases, VoiceProviders, generateVoices, voiceScriptCSV, exportVoicePack, importVoicePack, AudioUnlock, VOICE_STYLE, decodeAudio, tashkeelComplete, tashkeelWord, tashkeelCheck, tashkeelReport, tashkeelIPA, tashkeelForSpeech, genderWords, PronLex: typeof PronLex !== 'undefined' ? PronLex : null, version: FASAHA_VERSION + '.0' };
 }
 document.addEventListener('DOMContentLoaded', () => boot().catch((e) => { console.error(e); document.body.innerHTML = '<p style="padding:24px;font-family:sans-serif">تعذّر تشغيل المنصة: ' + esc(e.message) + '</p>'; }));
 
@@ -8809,7 +8904,7 @@ App.views['teacher-guide'] = {
         ${sec(8, 'مشروع نقل الأثر والتتبع والدافعية', ['في «الخطة والقياس ← ملف المشروع ومراحله» تجدين العنوان والأهداف الخمسة وآليات القياس الثلاث ومراحل التنفيذ التسع؛ حدّثي حالة كل مرحلة.', 'التتبع الأسبوعي: عبّئي بطاقة الملاحظة في الأسابيع 1–4 إضافة إلى القبلي والبعدي ليظهر المنحنى النمائي لكل طالب.', 'من «الدافعية والتفاعل» سجّلي نقاط التفاعل والإقبال في كل حصة، واعرضي «لوحة تحدي المجموعات» على السبورة الذكية، واطبعي شهادات تقدير للمجموعات.', 'خانة «غير ناطق بالعربية» معلومة لك فقط للمتابعة والتقارير، ولا تظهر للطالب ولا تغيّر واجهته.', 'في ورشتي نقل الأثر استخدمي «العرض التجريبي» لعرض المنصة دون كشف بيانات الطالبات.'])}
         ${sec(9, 'التقارير والأدوات', ['من «التقارير» اختاري التقرير، ثم «طباعة / حفظ PDF» واختاري «حفظ بصيغة PDF» من نافذة الطباعة. و«دليل أسئلة الدرس وإجاباتها» يجمع أسئلة كل درس وإجاباتها الصحيحة ومؤشراتها والتسهيلات.', 'في «أدوات المعلمة»: سجل المتابعة الأسبوعي، والتدخلات، والتأمل وفق جيبس وشون، واستشارة النظراء؛ كلها قابلة للحفظ والطباعة والتصدير.'])}
         ${sec(10, 'إضافة دروس جديدة', ['من «الدروس والمحتوى» أنشئي درسًا، وارفعي صور المشاهد، واكتبي نص الاستماع مشكولًا، وأضيفي الأسئلة ومهام التحدث ومستوياتها.', 'اربطي كل سؤال بمؤشر بطاقة الاستماع: نشاط «اختيار متعدد» لكل من الشخصيات والأماكن وعبارات الزمان بكل ما ورد منها في النص (وإذا كان في النص مكان واحد فيكفي سؤال «اختيار» واحد)، وخمسة أسئلة مباشرة، وسؤال للمعنى العام؛ وما سوى ذلك تدريبي. واختاري لكل مهمة تحدث مؤشراتها.', 'من «أصوات المنصة» سجّلي بصوتك القصة والأسئلة والتعليمات ونماذج الإجابات، فيحلّ صوتك محلّ القراءة الآلية حيثما قيلت العبارة.', 'انشري الدرس ليظهر للطلاب، ورتّبي الدروس بالسهمين في بطاقة كل درس؛ فهذا هو ترتيبها في خريطة الطلاب، ويبقى كما حدّدتِه بعد تحديث محتوى المنصة.'])}
-        ${sec(11, 'القراءة الصوتية وأصوات المنصة', ['تقرأ المنصة القصص والأسئلة بأصوات الجهاز العربية، وأجودها أصوات Edge الطبيعية (مثل «أمل» و«معاذ») مع اتصال بالإنترنت. تختارين الصوت والسرعة من «الخصوصية والإعدادات».', 'تطبّق المنصة قواعد الوقف قبل القراءة الآلية، فتقف على أواخر الكلمات بالسكون عند الفواصل ونهايات الجمل كما يقرأ القارئ المتمكن.', 'في «أصوات المنصة» سجّلي بصوتك ما تشائين من العبارات؛ يُستخدم تسجيلك بدل الصوت الآلي حيثما وردت العبارة، ويُحفظ ضمن النسخة الاحتياطية.', 'ابدئي بجمل «استمع وكرّر» ونماذج الإجابات، فهي نماذج النطق التي يحاكيها الطالب.'])}
+        ${sec(11, 'القراءة الصوتية وأصوات المنصة', ['تقرأ المنصة القصص والأسئلة بأصوات الجهاز العربية، وأجودها أصوات Edge الطبيعية (مثل «أمل» و«معاذ») مع اتصال بالإنترنت. تختارين الصوت والسرعة من «الخصوصية والإعدادات».', 'تطبّق المنصة قواعد الوقف قبل القراءة الآلية، فتقف على أواخر الكلمات بالسكون عند الفواصل ونهايات الجمل كما يقرأ القارئ المتمكن.', 'في «أصوات المنصة» سجّلي بصوتك ما تشائين من العبارات؛ يُستخدم تسجيلك بدل الصوت الآلي حيثما وردت العبارة، ويُحفظ ضمن النسخة الاحتياطية.', 'ولكل عبارة زر «رفع ملف» لملف صوتي من خارج المنصة (من استوديو أو تطبيق تسجيل)، يُسمَع للطلاب بعد أن تستمعي إليه وتعتمديه. وفي بطاقة «المؤثرات الصوتية» ترفعين ملفًا بدل أي نغمة: الإجابة الصحيحة، والاحتفال، وجرس المشهد وغيرها، وتعود النغمة الأصلية بزر واحد.', 'ابدئي بجمل «استمع وكرّر» ونماذج الإجابات، فهي نماذج النطق التي يحاكيها الطالب.'])}
         ${sec(12, 'الخصوصية', ['البيانات محفوظة على هذا الجهاز. صدّري نسخة احتياطية مشفّرة دوريًا.', 'التفريغ الآلي والقراءة التربوية بالذكاء الاصطناعي معطّلان افتراضيًا، ولا يُفعّلان إلا بقرارك وبموافقة وليّ الأمر.', 'يمكن حذف بيانات أي طالب نهائيًا من صفحة الطلاب.'])}
         ${rpFoot('دليل المعلمة')}</div></div></div>`;
   },
@@ -9330,6 +9425,23 @@ function voiceQA(m) {
   return html`<div class="vqa">${m.lufs != null ? html`<span class="chip gray num">قبل المعالجة ${m.lufs} LUFS</span><span class="chip green num">بعدها ${m.out} LUFS</span>` : ''}${m.nf != null && m.prof !== 'tts' ? html`<span class="chip gray num">الضجيج ${m.nf} dB</span>` : ''}${m.dur ? html`<span class="chip gray num">${m.dur.toFixed(1)} ث</span>` : ''}${chips}</div>`;
 }
 
+/** المؤثرات الصوتية: لكل نغمة صوتها الأصلي المركّب، ولها أن تُستبدل بملف صوتي من خارج المنصة */
+function sfxCard() {
+  const names = Object.keys(SFX_LABELS), n = names.filter((k) => Store.sfxCustom(k)).length;
+  const row = (k) => {
+    const [t, w] = SFX_LABELS[k], e = Store.sfxCustom(k);
+    return html`<div class="srow ${e ? 'done' : ''}">
+      <div class="vtext"><b>${t}</b></div>
+      <div class="vstyle">${icon('info')}<span>${w}</span></div>
+      <div class="vmeta">${e ? html`<span class="chip green">${icon('upload')}ملف خارجي${e.file ? ' · ' + e.file : ''} · <span class="num">${(e.dur || 0).toFixed(1)}</span> ث</span>` : html`<span class="chip gray">${icon('music')}النغمة الأصلية</span>`}</div>
+      <div class="vacts"><button class="btn sm" data-act="sfxplay" data-name="${k}">${icon('play')}استماع</button><label class="btn sm ${e ? '' : 'primary'}">${icon('upload')}${e ? 'استبدال الملف' : 'رفع ملف'}<input type="file" accept="audio/*" hidden data-change="sfxup" data-name="${k}"></label>${e ? html`<button class="btn sm ghost" data-act="sfxreset" data-name="${k}">${icon('refresh')}النغمة الأصلية</button>` : ''}</div>
+    </div>`;
+  };
+  return html`<section class="card" style="margin-top:16px"><div class="card-h"><h3>${icon('music')}المؤثرات الصوتية</h3><span class="chip ${n ? 'green' : 'gray'}">${n} من ${names.length} بملف خارجي</span></div>
+    <p class="help">النغمات القصيرة التي يسمعها الطالب مع الإجابة والاحتفال وبداية المشاهد. ارفعي لأي نغمة ملفًا صوتيًا من خارج المنصة، حتى ${SFX_MAX_SEC} ثوانٍ: يُقصّ الصمت من طرفيه، ويُضبط ارتفاعه ليقارب بقية الأصوات، ثم يُسمَع لكِ فور رفعه. وتعود النغمة الأصلية بزر واحد.</p>
+    <div class="vlist" style="margin-top:10px">${names.map(row)}</div></section>`;
+}
+
 function voiceQualityCard() {
   const q = TTS.quality();
   const roles = ['reem', 'hamad', 'narrator'];
@@ -9376,7 +9488,7 @@ App.views['teacher-voices'] = {
         <div class="vtext read">${it.text}</div>
         <div class="vstyle">${icon('lightbulb')}<span><b>${sty.label || ''}:</b> ${sty.note || ''}</span></div>
         <div class="vmeta"><span class="chip">${ROLE_NAMES[it.role] || ''}</span>${it.note ? html`<span class="chip gray">${it.note}</span>` : ''}${stat}${e && e.revoc && e.ok === false ? html`<span class="chip red">${icon('alert')}تغيّر ضبط كلمة في العبارة: استمعي إليه قبل اعتماده</span>` : ''}${(m && m.fl ? m.fl : []).map((f) => html`<span class="chip red">${icon('alert')}${VOICE_FLAGS[f] || f}</span>`)}</div>
-        <div class="vacts"><button class="btn sm" data-act="vplay" data-i="${i}" aria-label="استماع">${icon('play')}استماع</button>${e && e.ok === false ? html`<button class="btn sm green" data-act="vok" data-i="${i}">${icon('check')}اعتماد</button>` : ''}<button class="btn sm ${e ? '' : 'primary'}" data-act="vrec" data-i="${i}">${icon('mic')}${e ? 'إعادة التسجيل' : 'تسجيل'}</button><label class="btn sm ghost" title="رفع ملف صوتي لهذه العبارة">${icon('upload')}<input type="file" accept="audio/*" hidden data-change="vup" data-i="${i}"></label>${e ? html`<button class="btn sm ghost" data-act="vdel" data-i="${i}" aria-label="حذف المقطع">${icon('trash')}</button>` : ''}</div>
+        <div class="vacts"><button class="btn sm" data-act="vplay" data-i="${i}" aria-label="استماع">${icon('play')}استماع</button>${e && e.ok === false ? html`<button class="btn sm green" data-act="vok" data-i="${i}">${icon('check')}اعتماد</button>` : ''}<button class="btn sm ${e ? '' : 'primary'}" data-act="vrec" data-i="${i}">${icon('mic')}${e ? 'إعادة التسجيل' : 'تسجيل'}</button><label class="btn sm ghost" title="رفع ملف صوتي من خارج المنصة لهذه العبارة">${icon('upload')}${e ? 'استبدال بملف' : 'رفع ملف'}<input type="file" accept="audio/*" hidden data-change="vup" data-i="${i}"></label>${e ? html`<button class="btn sm ghost" data-act="vdel" data-i="${i}" aria-label="حذف المقطع">${icon('trash')}</button>` : ''}</div>
       </div>`;
     };
     return html`${pageHead('أصوات المنصة', 'صوت واحد ثابت لفصاحة على كل الأجهزة: سجّلي العبارات بصوتك، أو استورديها من استوديو، أو ولّديها بصوت احترافي. تُعالَج كل المقاطع تلقائيًا، ولا يسمعها الطلاب قبل اعتمادك.')}
@@ -9395,12 +9507,13 @@ App.views['teacher-voices'] = {
             <span class="help">${comp === 'both' ? 'في الفصل طلاب وطالبات، فتظهر الصيغتان.' : comp === 'f' ? 'جميع طلاب الفصل طالبات، فتكفي صيغة المؤنث.' : 'جميع طلاب الفصل طلاب، فتكفي صيغة المذكر.'}</span></div>
           <div class="ind-list" style="margin-top:10px">
             <div class="ind info">${icon('lightbulb')}<span>«نص الأداء» جدول بكل العبارات ومعرّفاتها وطريقة أدائها؛ سلّميه للراوي أو الاستوديو، وتُستورد الملفات المسماة بالمعرّفات دفعة واحدة.</span></div>
-            <div class="ind info">${icon('info')}<span>«تصدير الحزمة» ينقل الأصوات وحدها إلى جهاز آخر، دون أي بيانات للطلاب.</span></div>
+            <div class="ind info">${icon('upload')}<span>لكل عبارة في القائمة أدناه زر «رفع ملف» لملف صوتي من خارج المنصة (mp3 أو m4a أو wav وغيرها)، ولكل مؤثر صوتي زر مثله. و«استيراد ملفات» يرفع ملفات كثيرة دفعة واحدة إذا سُمّيت بمعرّفات «نص الأداء».</span></div>
+            <div class="ind info">${icon('info')}<span>«تصدير الحزمة» ينقل الأصوات والمؤثرات وحدها إلى جهاز آخر، دون أي بيانات للطلاب.</span></div>
           </div></section>
         <section class="card"><div class="card-h"><h3>${icon('volume')}صوت الجهاز عند غياب المقطع</h3></div>${voiceQualityCard()}
           <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap"><button class="btn sm" data-act="say" data-say="${KID_LINES.hello}" data-voice="reem">${icon('play')}تجربة ريم</button><button class="btn sm" data-act="say" data-say="${KID_LINES.readyAll}" data-voice="hamad">${icon('play')}تجربة حمد</button><button class="btn sm ghost" data-go="teacher-privacy">${icon('settings')}اختيار الأصوات وسرعة القراءة</button></div></section>
       </div>
-      ${pronPanel(this)}${lexCard()}${tashkeelCard(groups)}
+      ${sfxCard()}${pronPanel(this)}${lexCard()}${tashkeelCard(groups)}
       <section class="card" style="margin-top:16px">
         <div class="seg vgroups" style="flex-wrap:wrap;margin-bottom:12px">${groups.map((g) => html`<button class="${g === cur ? 'on' : ''}" data-act="vgroup" data-id="${g.id}">${g.title} <small class="num">${g.items.filter((it) => this.status(it) === 'ok').length}/${g.items.length}</small></button>`)}</div>
         <div class="vfilter"><div class="seg">${[['all', 'الكل'], ['pending', 'بانتظار الاعتماد'], ['none', 'بصوت الجهاز'], ['review', 'تحتاج مراجعة']].map(([k, l]) => html`<button class="${st.filter === k ? 'on' : ''}" data-act="vfilter" data-f="${k}">${l}</button>`)}</div>
@@ -9411,6 +9524,12 @@ App.views['teacher-voices'] = {
   },
   allItems() { return this._groups.flatMap((g) => g.items.map((it) => Object.assign({ gid: g.id }, it))); },
   actions: {
+    sfxplay(el) { const n = el.dataset.name; if (!SFX_LABELS[n]) return; TTS.stop(); SFX.play(n, 0, { force: true }) || toast('لا يعمل الصوت على هذا المتصفح.', 'err'); },
+    async sfxreset(el) {
+      const n = el.dataset.name; if (!SFX_LABELS[n]) return;
+      await Store.removeSfxCustom(n); toast(`عادت النغمة الأصلية لـ«${SFX_LABELS[n][0]}».`, 'ok');
+      await App.refresh(); SFX.play(n, 0.15, { force: true });
+    },
     vgroup(el) { this.state.grp = el.dataset.id; TTS.stop(); App.refresh(); },
     vgender(el) { this.state.gender = el.dataset.g; App.refresh(); },
     vfilter(el) { this.state.filter = el.dataset.f; App.refresh(); },
@@ -9575,9 +9694,24 @@ App.views['teacher-voices'] = {
     },
     async vpackin(el) {
       const f = el.files && el.files[0]; el.value = ''; if (!f) return;
-      try { const n = await importVoicePack(f); toast(`استُوردت ${n} مقاطع صوتية.`, 'ok'); }
+      try { const n = await importVoicePack(f), m = importVoicePack.lastSfx || 0; toast(`استُوردت ${n} مقاطع صوتية${m ? ` و${m} مؤثرات` : ''}.`, 'ok'); }
       catch (e) { toast(e.message || 'تعذّر استيراد الحزمة.', 'err'); }
       App.refresh();
+    },
+    /** رفع ملف خارجي لمؤثر صوتي: يُقص صمته ويُضبط ارتفاعه، ثم يُسمَع للمعلمة فور حفظه */
+    async sfxup(el) {
+      const name = el.dataset.name, f = el.files && el.files[0]; el.value = '';
+      if (!f || !SFX_LABELS[name]) return;
+      if (!/^audio\//.test(f.type) && !/\.(webm|m4a|mp3|wav|ogg|aac|mp4|flac)$/i.test(f.name)) return toast('اختاري ملفًا صوتيًا.', 'err');
+      if (f.size > 8 * 1024 * 1024) return toast('الملف كبير جدًّا للمؤثر الصوتي؛ اختاري ملفًا أقصر.', 'err');
+      let b; try { b = await sfxDecode(f); } catch (e) { return toast('تعذّر فتح الملف الصوتي على هذا المتصفح.', 'err'); }
+      const a = sfxAnalyze(b);
+      if (a.silent) return toast('لا صوت مسموع في هذا الملف.', 'err');
+      if (a.dur > SFX_MAX_SEC) return toast(`المؤثر الصوتي ${a.dur.toFixed(1)} ثانية؛ الحد ${SFX_MAX_SEC} ثوانٍ. قصّي الملف ثم ارفعيه من جديد.`, 'err');
+      await Store.setSfxCustom(name, f, { off: a.off, dur: a.dur, gain: a.gain, file: f.name });
+      toast(`صار «${SFX_LABELS[name][0]}» من ملفك. استمعي إليه الآن.`, 'ok');
+      await App.refresh();
+      SFX.play(name, 0.15, { force: true });
     },
   },
   unmount() { TTS.stop(); Voice.stop(); },
