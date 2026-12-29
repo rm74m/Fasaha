@@ -511,6 +511,13 @@ table.t td.num, table.t th.num { text-align: center; font-variant-numeric: tabul
 .code-key:active { transform: translateY(3px); box-shadow: 0 1px 0 #E5D8C6; }
 .code-key svg { width: 74%; height: 74%; }
 .code-key .k-name { font-size: .8rem; color: var(--text-2); font-weight: 700; margin-top: -6px; }
+/* رمز الدخول: الحرف ثم الرقم */
+.code-slots.code-txt { align-items: center; }
+.code-txt .code-slot { font-family: var(--font-kid); font-size: 2.6rem; font-weight: 800; color: var(--violet-700); line-height: 1; }
+.code-dash { font-family: var(--font-kid); font-size: 2.2rem; font-weight: 800; color: var(--text-2); }
+.code-pad-txt { grid-template-columns: repeat(auto-fill, minmax(78px, 1fr)); width: min(600px, 100%); }
+.code-key-txt { font-family: var(--font-kid); font-size: 2.1rem; font-weight: 800; color: var(--text); line-height: 1; padding: 6px; }
+.code-key-txt:focus-visible { outline: 3px solid var(--violet-500); outline-offset: 2px; }
 
 /* ---------- الترحيب ---------- */
 .welcome { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; align-items: center; min-height: calc(100vh - 160px); }
@@ -1032,8 +1039,8 @@ img.falcon { display: block; width: 120px; height: auto; aspect-ratio: 1; object
 .login-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 12px; }
 .login-card { border: 2px dashed var(--line-2); border-radius: 18px; padding: 14px; display: grid; justify-items: center; gap: 8px; text-align: center; background: #fff; break-inside: avoid; }
 .login-card .av { width: 70px; height: 70px; }
-.login-card .lc-code { display: flex; gap: 8px; }
-.login-card .lc-code svg { width: 46px; height: 46px; border: 1.5px solid var(--line); border-radius: 12px; padding: 4px; background: var(--surface-2); }
+.login-card .lc-code { font-family: var(--font-kid); font-size: 2.4rem; font-weight: 800; color: var(--violet-700); line-height: 1.1; padding: 4px 18px; border: 1.5px solid var(--line); border-radius: 14px; background: var(--surface-2); }
+.code-chip { font-family: var(--font-kid); font-size: 1.15rem; font-weight: 800; color: var(--violet-700); white-space: nowrap; }
 
 /* ==========================================================================
    التقارير
@@ -1218,7 +1225,7 @@ const ICONS = {"home":"<path d=\"M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8\"/><
 
 /* ===== 01-utils.js ===== */
 /** رقم إصدار المنصة: يظهر في تذييل الصفحة الرئيسية وفي أدوات الاختبار */
-const FASAHA_VERSION = '1.10';
+const FASAHA_VERSION = '1.11';
 /* ==========================================================================
    أدوات عامة
    ========================================================================== */
@@ -1737,6 +1744,17 @@ const PATHS = {
 };
 const lvlChip = (lv, fallback = 'لا توجد بيانات') => (lv ? html`<span class="lvl ${LEVELS[lv].cls}">${LEVELS[lv].name}</span>` : html`<span class="lvl lvl-0">${fallback}</span>`);
 
+/* رمز دخول الطالب: أول حرف من اسمه كما كُتب، ثم رقمه في الفصل (مثل: م - 1) */
+function codeLetter(name) {
+  for (const ch of String(name || '').replace(/[\u064B-\u0652\u0670\u0640]/g, '')) {
+    if (/[\u0621-\u064A]/.test(ch)) return ch;
+    if (/[A-Za-z]/.test(ch)) return ch.toUpperCase();
+  }
+  return '؟';
+}
+function studentCode(s) { return s && s.num ? { letter: codeLetter(s.name), num: s.num } : null; }
+function codeText(s) { const c = studentCode(s); return c ? `${c.letter} - ${c.num}` : '—'; }
+
 const Store = {
   mode: 'live',
   db: null,
@@ -1758,6 +1776,7 @@ const Store = {
     // البيانات التجريبية القديمة (بسلّم سابق) تُحذف وتُولَّد من جديد؛ وبيانات الفصل الحقيقية تُرحَّل دون حذف
     if (this.mode === 'demo' && d.kv.demoSeeded && d.kv.demoSeeded !== DEMO_VERSION) { await this.db.destroy(); return this.init('demo'); }
     await this.ensureBuiltinLessons();
+    await this.ensureStudentNums();
     if ((d.kv.schema || 1) < DATA_SCHEMA) await this.migrateScale();
     if (this.mode === 'demo' && !d.kv.demoSeeded) await seedDemoData(this);
     if (typeof SFX !== 'undefined') SFX.loadCustom().catch(() => {}); // المؤثرات الخارجية التي رفعتها المعلمة
@@ -1943,22 +1962,26 @@ const Store = {
   /* الطلاب */
   students() { return this.data.students.slice().sort((a, b) => a.name.localeCompare(b.name, 'ar')); },
   student(id) { return this.data.students.find((s) => s.id === id); },
-  newPictureCode() {
-    const used = new Set(this.data.students.map((s) => (s.code || []).join('-')));
-    for (let tries = 0; tries < 200; tries++) {
-      const pool = [0, 1, 2, 3, 4, 5, 6, 7, 8];
-      const code = [];
-      while (code.length < 3) code.push(pool.splice(Math.floor(Math.random() * pool.length), 1)[0]);
-      if (!used.has(code.join('-'))) return code;
-    }
-    return [0, 1, 2];
+  /** الرقم التالي في الفصل (بعد أكبر رقم مستخدم) */
+  nextStudentNum() { return this.data.students.reduce((m, s) => Math.max(m, Number(s.num) || 0), 0) + 1; },
+  /** هل الرقم متاح؟ (عدد صحيح من 1 إلى 99 لا يستخدمه طالب آخر) */
+  numFree(num, exceptId) { const n = Number(num); return Number.isInteger(n) && n >= 1 && n <= 99 && !this.data.students.some((s) => s.id !== exceptId && s.num === n); },
+  /** ترقيم الطلاب لرمز الدخول: من لا رقم له يأخذ أول رقم متاح بترتيب إضافته، ويُحذف الرمز المصوّر القديم */
+  async ensureStudentNums() {
+    const list = this.data.students.slice().sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0) || String(a.name).localeCompare(String(b.name), 'ar'));
+    const used = new Set(), fix = new Set();
+    for (const s of list) { const n = Number(s.num); if (Number.isInteger(n) && n >= 1 && n <= 99 && !used.has(n)) { s.num = n; used.add(n); } else fix.add(s); }
+    let next = 1;
+    for (const s of list) if (fix.has(s)) { while (used.has(next)) next++; s.num = next; used.add(next); }
+    for (const s of list) if (fix.has(s) || 'code' in s) { delete s.code; await this.db.put('students', s); }
   },
   async addStudent(o) {
     const s = Object.assign({
       id: uid('s_'), name: '', gender: 'f', avatar: 'oryx', initialLevel: 2, path: 'core', pathMode: 'auto',
       notes: '', consent: { parent: false, audio: false, cloud: false, date: null }, unlocked: {}, createdAt: Date.now(),
     }, o);
-    if (!s.code) s.code = this.newPictureCode();
+    if (!this.numFree(s.num, s.id)) s.num = this.nextStudentNum();
+    delete s.code;
     this.data.students.push(s);
     await this.db.put('students', s);
     await this.logEvent('student', `أُضيف ${s.gender === 'f' ? 'الطالبة' : 'الطالب'} ${s.name}`, s.id);
@@ -2440,9 +2463,10 @@ const Auth = {
     await Store.setKV('teacher', Object.assign({}, Store.teacher, h));
     return true;
   },
+  /** code = { letter, num }: أول حرف من الاسم ورقم الطالب */
   loginStudent(sid, code) {
-    const s = Store.student(sid);
-    if (!s || !Array.isArray(code) || code.join('-') !== (s.code || []).join('-')) return false;
+    const s = Store.student(sid), c = studentCode(s);
+    if (!c || !code || code.letter !== c.letter || Number(code.num) !== c.num) return false;
     this.session = { role: 'student', studentId: sid, at: Date.now(), last: Date.now() };
     this.save();
     return true;
@@ -2726,13 +2750,6 @@ function avatarSVG(id, cls = 'av') {
   if (a.img) return raw(`<svg class="${cls}" viewBox="0 0 100 100" role="img" aria-label="${a.name}"><defs><clipPath id="avc-${a.id}"><circle cx="50" cy="50" r="46"/></clipPath></defs><circle cx="50" cy="50" r="48" fill="#FFFFFF" stroke="#E9CBD5" stroke-width="3"/><image href="${artURL(a.img)}" x="4" y="4" width="92" height="92" clip-path="url(#avc-${a.id})" preserveAspectRatio="xMidYMid slice"/></svg>`);
   return raw(`<svg class="${cls}" viewBox="0 0 100 100" role="img" aria-label="${a.name}"><circle cx="50" cy="50" r="48" fill="#FFFFFF" stroke="#E9CBD5" stroke-width="3"/><g transform="translate(14 14) scale(.72)">${MINI[a.id]}</g></svg>`);
 }
-/* رموز الدخول المصوّرة للطلاب (تسعة رموز) */
-const SYMBOLS = [
-  { id: 'palm', name: 'نخلة' }, { id: 'camel', name: 'جمل' }, { id: 'pearl', name: 'لؤلؤة' },
-  { id: 'dhow', name: 'سفينة' }, { id: 'falcon', name: 'صقر' }, { id: 'moon', name: 'هلال' },
-  { id: 'star', name: 'نجمة' }, { id: 'flower', name: 'وردة' }, { id: 'dallah', name: 'دلّة' },
-];
-const symbolSVG = (i) => `<svg viewBox="0 0 100 100" role="img" aria-label="${SYMBOLS[i].name}">${MINI[SYMBOLS[i].id]}</svg>`;
 
 /* ---------- أيقونات خيارات الأنشطة (إطار 160×120) ---------- */
 /* طائرة عامة (دون شعار أي شركة) تُستخدم في عدة رسوم */
@@ -2858,7 +2875,7 @@ const duneSVG = () => raw(`<svg class="dunes" viewBox="0 0 1440 70" preserveAspe
    ترتيب الأحداث وفق الصورة المرقّمة: الذهاب ← تقبيل رأس الجد ← اللعب ← زراعة الجزر
    ========================================================================== */
 const RABBIT_LESSON = {
-  id: 'rabbit', version: 5, builtin: true, published: true, order: 1,
+  id: 'rabbit', version: 6, builtin: true, published: true, order: 1,
   title: 'التحدث: قصة الأرنب وعائلته',
   short: 'قصة الأرنب',
   source: 'كتاب اللغة العربية، الصف الأول، ص34',
@@ -3000,6 +3017,10 @@ const RABBIT_LESSON = {
       prompt: '{صِفْ|صِفِي} مَا يَحْدُثُ فِي هَذِهِ الصُّورَةِ بِجُمْلَتَيْنِ كَامِلَتَيْنِ.',
       keywords: ['لعب', 'يلعب', 'ركض', 'كره', 'ابناء', 'اولاد', 'عمه', 'حديقه', 'ضحك', 'ارنوب'],
       model: 'يَلْعَبُ أَبْنَاءُ عَمَّةِ أَرْنُوبٍ بِالْكُرَةِ فِي الْحَدِيقَةِ. وَأَرْنُوبٌ يَنْظُرُ إِلَيْهِمْ وَيَبْتَسِمُ.', expect: 2 },
+    { id: 's3f', station: 'speak', level: 3, type: 'describe', speaker: 'hamad', indicators: ['msa'], imgs: ['book:p1_going', 'book:p2_kiss', 'book:p3_play', 'book:p4_carrots'],
+      prompt: '{أَخْبِرْنِي|أَخْبِرِينِي} بِثَلَاثِ جُمَلٍ تَامَّةٍ عَمَّا {سَمِعْتَ|سَمِعْتِ}.',
+      keywords: ['ذهب', 'بيت', 'جد', 'جمعه', 'قبل', 'راس', 'لعب', 'ابناء', 'عمه', 'ساعد', 'عم', 'زراعه', 'جزر'], starters: ['ذَهَبَ أَرْنُوبٌ...', 'قَبَّلَ أَرْنُوبٌ...', 'سَاعَدَ أَرْنُوبٌ...'],
+      model: 'ذَهَبَ أَرْنُوبٌ مَعَ عَائِلَتِهِ إِلَى بَيْتِ الْجَدِّ يَوْمَ الْجُمُعَةِ. قَبَّلَ أَرْنُوبٌ رَأْسَ الْجَدِّ وَالْجَدَّةِ. سَاعَدَ أَرْنُوبٌ عَمَّهُ فِي زِرَاعَةِ الْجَزَرِ.', expect: 3 },
     { id: 's3b', station: 'speak', level: 3, type: 'describe', speaker: 'hamad', indicators: ['msa'], imgs: ['book:p1_going', 'book:p2_kiss', 'book:p3_play', 'book:p4_carrots'],
       prompt: '{تَحَدَّثْ|تَحَدَّثِي} عَنِ الزِّيَارَةِ الْعَائِلِيَّةِ: إِلَى أَيْنَ ذَهَبَ أَرْنُوبٌ؟ وَمَاذَا فَعَلَ هُنَاكَ؟',
       keywords: ['ذهب', 'بيت', 'جد', 'جمعه', 'قبل', 'لعب', 'ساعد', 'عم', 'جزر', 'عائله', 'زياره'],
@@ -3047,7 +3068,7 @@ const RABBIT_LESSON = {
    وخُتم النص بابتسامة ريم: «سأنتظرك يا أبي». صور المشاهد من الرسوم المرفقة بالدرس.
    ========================================================================== */
 const WATAN_LESSON = {
-  id: 'watan', version: 4, forceFrom: 4, builtin: true, published: true, order: 0,
+  id: 'watan', version: 5, forceFrom: 5, builtin: true, published: true, order: 0,
   title: 'الاستماع والتحدث: في حب الوطن',
   short: 'في حب الوطن',
   source: 'الوحدة الأولى: وطني — النص الأول',
@@ -3221,6 +3242,10 @@ const WATAN_LESSON = {
       prompt: '{صِفْ|صِفِي} مَا يَحْدُثُ فِي هَذِهِ الصُّورَةِ بِجُمْلَتَيْنِ كَامِلَتَيْنِ.',
       keywords: ['عاد', 'رجع', 'اب', 'سفر', 'حقيبه', 'فرح', 'فرحت', 'اسره', 'ريم', 'تركض', 'يستقبل', 'تستقبل', 'مفاجاه'], starters: ['عَادَ الْأَبُ...', 'وَفَرِحَتْ...'],
       model: 'عَادَ الْأَبُ مِنَ السَّفَرِ يَحْمِلُ حَقِيبَتَهُ. وَفَرِحَتِ الْأُسْرَةُ بِعَوْدَتِهِ، وَرَكَضَتْ رِيمُ لِتُعَانِقَهُ.', expect: 2 },
+    { id: 'ws13', station: 'speak', level: 3, type: 'describe', speaker: 'reem', indicators: ['msa'], imgs: ['book:w_airport', 'book:w_p3', 'book:w_p2', 'book:w_p1'],
+      prompt: '{أَخْبِرْنِي|أَخْبِرِينِي} بِثَلَاثِ جُمَلٍ تَامَّةٍ عَمَّا {سَمِعْتَ|سَمِعْتِ}.',
+      keywords: ['الصباح', 'مطار', 'يودع', 'مهندس', 'سيسافر', 'بحرين', 'يتعلم', 'خبرات', 'بكت', 'ريم', 'تفتقد', 'قالت', 'ام', 'شهرين', 'يعود', 'ابتسمت', 'سانتظرك'], starters: ['ذَهَبَ حَمَدٌ...', 'يَعْمَلُ وَالِدُ حَمَدٍ...', 'بَكَتْ رِيمُ...'],
+      model: 'ذَهَبَ حَمَدٌ مَعَ أُسْرَتِهِ إِلَى الْمَطَارِ لِيُوَدِّعَ أَبَاهُ. يَعْمَلُ وَالِدُ حَمَدٍ مُهَنْدِسًا، وَسَيُسَافِرُ إِلَى مَمْلَكَةِ الْبَحْرَيْنِ. بَكَتْ رِيمُ؛ لِأَنَّهَا سَتَفْتَقِدُ وَالِدَهَا كَثِيرًا.', expect: 3 },
     { id: 'ws11', station: 'speak', level: 3, type: 'opinion', speaker: 'reem', indicators: ['opinion', 'msa'], imgs: ['book:w_p3'],
       prompt: 'مَا رَأْيُ{كَ|كِ} فِي سَفَرِ الْأَبِ لِيَتَعَلَّمَ؟ وَلِمَاذَا؟',
       keywords: ['اري', 'راي', 'جميل', 'مفيد', 'لانه', 'يتعلم', 'تعلم', 'ينفع', 'تنفع', 'وطن', 'قطر'], starters: ['أَرَى أَنَّ...', '...لِأَنَّهُ...'],
@@ -3253,7 +3278,7 @@ const WATAN_LESSON = {
    (وزّع، ثم ساعد، ثم رتّب)، والثناء موجّه إلى راشد: «وقالت له معلمته: أحسنت يا راشد!».
    ========================================================================== */
 const RASHID_LESSON = {
-  id: 'rashid', version: 4, forceFrom: 4, builtin: true, published: true, order: 2,
+  id: 'rashid', version: 5, forceFrom: 5, builtin: true, published: true, order: 2,
   title: 'الاستماع والتحدث: راشد.. المعلم الصغير',
   short: 'راشد.. المعلم الصغير',
   source: 'الوحدة الثانية: عالمي الصغير — النص الأول',
@@ -3432,6 +3457,10 @@ const RASHID_LESSON = {
       prompt: '{صِفْ|صِفِي} مَا يَحْدُثُ فِي هَذِهِ الصُّورَةِ بِجُمْلَتَيْنِ كَامِلَتَيْنِ.',
       keywords: ['يرتب', 'رتب', 'يحمل', 'راشد', 'معلمه', 'كتب', 'الكتب', 'الرف', 'يساعد', 'تبتسم', 'مبتسمه', 'سعيده'], starters: ['يَحْمِلُ رَاشِدٌ...', 'وَالْمُعَلِّمَةُ...'],
       model: 'يَحْمِلُ رَاشِدٌ الْكُتُبَ لِيُرَتِّبَهَا عَلَى الرَّفِّ. وَالْمُعَلِّمَةُ مَهَا مُبْتَسِمَةٌ وَسَعِيدَةٌ بِهِ.', expect: 2 },
+    { id: 'rs13', station: 'speak', level: 3, type: 'describe', speaker: 'hamad', indicators: ['msa'], imgs: ['book:r_p1', 'book:r_p2', 'book:r_p3', 'book:r_p4'],
+      prompt: '{أَخْبِرْنِي|أَخْبِرِينِي} بِثَلَاثِ جُمَلٍ تَامَّةٍ عَمَّا {سَمِعْتَ|سَمِعْتِ}.',
+      keywords: ['معلمه', 'مها', 'رفع', 'اختارت', 'وزع', 'اوراق', 'جاسم', 'قلم', 'رتب', 'الكتب', 'الرف', 'فخر', 'تعاون'], starters: ['دَخَلَتِ الْمُعَلِّمَةُ...', 'وَزَّعَ رَاشِدٌ...', 'رَتَّبَ رَاشِدٌ...'],
+      model: 'دَخَلَتِ الْمُعَلِّمَةُ مَهَا الصَّفَّ مُبْتَسِمَةً. وَزَّعَ رَاشِدٌ أَوْرَاقَ الْعَمَلِ عَلَى زُمَلَائِهِ. رَتَّبَ رَاشِدٌ الْكُتُبَ عَلَى الرَّفِّ.', expect: 3 },
     { id: 'rs11', station: 'speak', level: 3, type: 'opinion', speaker: 'hamad', indicators: ['opinion', 'msa'], imgs: ['book:r_p2'],
       prompt: 'مَا رَأْيُ{كَ|كِ} فِي عَمَلِ رَاشِدٍ؟ وَلِمَاذَا؟',
       keywords: ['اري', 'راي', 'متعاون', 'جميل', 'رائع', 'لانه', 'ساعد', 'يساعد', 'زملاءه', 'معلمته', 'تعاون'], starters: ['أَرَى أَنَّ...', '...لِأَنَّهُ...'],
@@ -3464,7 +3493,7 @@ const RASHID_LESSON = {
    والأسئلة كلها باسم حمد لا بضمير المتكلم، و«الربط بالحياة» سؤال عن طعام صحي يُعدّ مع الأم.
    ========================================================================== */
 const OMMI_LESSON = {
-  id: 'ommi', version: 5, forceFrom: 5, builtin: true, published: true, order: 3,
+  id: 'ommi', version: 6, forceFrom: 6, builtin: true, published: true, order: 3,
   title: 'الاستماع والتحدث: أساعد أمي',
   short: 'أساعد أمي',
   source: 'الوحدة الثالثة: صحتي — النص الأول',
@@ -3612,8 +3641,8 @@ const OMMI_LESSON = {
       keywords: ['تقطع', 'قطعت', 'الام', 'السكين', 'الخيار', 'حمد', 'ينظر', 'يراقب', 'يشاهد'], starters: ['تُقَطِّعُ الْأُمُّ...', 'وَحَمَدٌ...'],
       wordBank: ['تُقَطِّعُ', 'السِّكِّينُ', 'الْخِيَارُ', 'يَنْظُرُ'], model: 'تُقَطِّعُ الْأُمُّ الْخِيَارَ بِالسِّكِّينِ، وَحَمَدٌ يَنْظُرُ إِلَيْهَا.', expect: 1 },
     { id: 'kr2', station: 'speak', level: 2, type: 'repeat', speaker: 'hamad', indicators: [], imgs: ['book:k_p2'],
-      prompt: '{اسْتَمِعْ|اسْتَمِعِي} ثُمَّ {كَرِّرْ|كَرِّرِي}: لَا أَسْتَخْدِمُ السِّكِّينَ؛ لِأَنَّهَا حَادَّةٌ وَخَطِرَةٌ.',
-      target: 'لَا أَسْتَخْدِمُ السِّكِّينَ؛ لِأَنَّهَا حَادَّةٌ وَخَطِرَةٌ.', keywords: ['استخدم', 'السكين', 'لانها', 'حاده', 'خطره'], model: 'لَا أَسْتَخْدِمُ السِّكِّينَ؛ لِأَنَّهَا حَادَّةٌ وَخَطِرَةٌ.' },
+      prompt: '{اسْتَمِعْ|اسْتَمِعِي} ثُمَّ {كَرِّرْ|كَرِّرِي}: لَا أَسْتَخْدِمُ السِّكِّينَ الْحَادَّةَ؛ لِأَنَّنِي صَغِيرٌ.',
+      target: 'لَا أَسْتَخْدِمُ السِّكِّينَ الْحَادَّةَ؛ لِأَنَّنِي صَغِيرٌ.', keywords: ['استخدم', 'السكين', 'حاده', 'لانني', 'صغير'], model: 'لَا أَسْتَخْدِمُ السِّكِّينَ الْحَادَّةَ؛ لِأَنَّنِي صَغِيرٌ.' },
     // المستوى الثالث: جمل مترابطة — المشاعر والوصف والرأي
     { id: 'ks7', station: 'speak', level: 3, type: 'feelings', speaker: 'reem', indicators: ['feelings', 'msa'], imgs: ['book:k_p3'],
       prompt: 'بِمَاذَا {تَشْعُرُ|تَشْعُرِينَ} نَحْوَ حَمَدٍ؟ وَلِمَاذَا؟',
@@ -3631,6 +3660,10 @@ const OMMI_LESSON = {
       prompt: '{صِفْ|صِفِي} مَا يَحْدُثُ فِي هَذِهِ الصُّورَةِ بِجُمْلَتَيْنِ كَامِلَتَيْنِ.',
       keywords: ['يضع', 'وضع', 'يسكب', 'حمد', 'السلطه', 'اطباق', 'صغيره', 'الام', 'تحمل', 'تبتسم', 'مبتسمه'], starters: ['يَضَعُ حَمَدٌ...', 'وَالْأُمُّ...'],
       model: 'يَضَعُ حَمَدٌ السَّلَطَةَ فِي أَطْبَاقٍ صَغِيرَةٍ. وَالْأُمُّ تَحْمِلُ وِعَاءَ السَّلَطَةِ الْكَبِيرَ وَتَبْتَسِمُ.', expect: 2 },
+    { id: 'ks13', station: 'speak', level: 3, type: 'describe', speaker: 'reem', indicators: ['msa'], imgs: ['book:k_p1', 'book:k_p2', 'book:k_p4', 'book:k_p3'],
+      prompt: '{أَخْبِرْنِي|أَخْبِرِينِي} بِثَلَاثِ جُمَلٍ تَامَّةٍ عَمَّا {سَمِعْتَ|سَمِعْتِ}.',
+      keywords: ['المطبخ', 'امه', 'غسل', 'الخيار', 'الطماطم', 'قطع', 'السكين', 'ليمون', 'وضع', 'اطباق', 'نعناع', 'متعاون', 'صحي'], starters: ['سَاعَدَ حَمَدٌ...', 'غَسَلَ حَمَدٌ...', 'زَيَّنَ حَمَدٌ...'],
+      model: 'سَاعَدَ حَمَدٌ أُمَّهُ فِي إِعْدَادِ طَعَامِ الْعَشَاءِ. غَسَلَ حَمَدٌ الْخِيَارَ وَالطَّمَاطِمَ بِالْمَاءِ النَّظِيفِ. زَيَّنَ حَمَدٌ أَطْبَاقَ السَّلَطَةِ بِأَوْرَاقِ النَّعْنَاعِ.', expect: 3 },
     // سؤال الكتاب الشفوي (الربط بالحياة) بعد تعديلات المعلمة؛ ونُقل سؤال «لماذا قطّعت الأم الخضراوات بنفسها؟» إلى محطة الفهم (q8)
     { id: 'ks11', station: 'speak', level: 3, type: 'opinion', speaker: 'reem', indicators: ['opinion', 'msa'], arts: ['salad', 'kitchen'],
       prompt: 'مَا الطَّعَامُ الصِّحِّيُّ الَّذِي {تُحِبُّ أَنْ تُعِدَّهُ|تُحِبِّينَ أَنْ تُعِدِّيهِ} مَعَ أُمِّ{كَ|كِ}؟ وَلِمَاذَا؟',
@@ -3664,7 +3697,7 @@ const OMMI_LESSON = {
    النص مبني على نص «في حب الوطن»، فاستُعملت تفاصيله (المطار، المهندس، شهران، البحرين) مموّهات.
    ========================================================================== */
 const RISALA_LESSON = {
-  id: 'risala', version: 4, forceFrom: 4, builtin: true, published: true, order: 0.5,
+  id: 'risala', version: 5, forceFrom: 5, builtin: true, published: true, order: 0.5,
   title: 'الاستماع والتحدث: رسالة للوطن',
   short: 'رسالة للوطن',
   source: 'الوحدة الأولى: وطني — النص الثاني',
@@ -3831,6 +3864,10 @@ const RISALA_LESSON = {
       prompt: '{صِفْ|صِفِي} مَا يَحْدُثُ فِي هَذِهِ الصُّورَةِ بِجُمْلَتَيْنِ كَامِلَتَيْنِ.',
       keywords: ['الاسره', 'رساله', 'مصوره', 'الاب', 'يلوح', 'ينظرون', 'تنظر', 'الجهاز', 'سعداء', 'مبتسم'], starters: ['تَنْظُرُ الْأُسْرَةُ...', 'وَالْأَبُ...'],
       model: 'تَنْظُرُ الْأُسْرَةُ إِلَى رِسَالَةٍ مُصَوَّرَةٍ مِنَ الْأَبِ. وَالْأَبُ يُلَوِّحُ بِيَدِهِ وَهُوَ مُبْتَسِمٌ.', expect: 2 },
+    { id: 'vs13', station: 'speak', level: 3, type: 'describe', speaker: 'hamad', indicators: ['msa'], imgs: ['book:v_p1', 'book:v_p2', 'book:v_p3', 'book:v_p4'],
+      prompt: '{أَخْبِرْنِي|أَخْبِرِينِي} بِثَلَاثِ جُمَلٍ تَامَّةٍ عَمَّا {سَمِعْتَ|سَمِعْتِ}.',
+      keywords: ['الصباح', 'ميناء', 'يودع', 'طبيب', 'تدريب', 'ساره', 'بكت', 'السفينه', 'الام', 'تقلقوا', 'رساله', 'مصوره', 'البلد'], starters: ['ذَهَبَ سَالِمٌ...', 'يَعْمَلُ وَالِدُ سَالِمٍ...', 'بَكَتْ سَارَةُ...'],
+      model: 'ذَهَبَ سَالِمٌ مَعَ أُسْرَتِهِ إِلَى مِينَاءِ الدَّوْحَةِ لِيُوَدِّعَ أَبَاهُ. يَعْمَلُ وَالِدُ سَالِمٍ طَبِيبًا، وَسَيُسَافِرُ فِي تَدْرِيبٍ طِبِّيٍّ. بَكَتْ سَارَةُ؛ لِأَنَّهَا رَأَتْ وَالِدَهَا يَتَّجِهُ إِلَى السَّفِينَةِ.', expect: 3 },
     { id: 'vs11', station: 'speak', level: 3, type: 'opinion', speaker: 'reem', indicators: ['opinion', 'msa'], imgs: ['book:v_p4'],
       prompt: 'مَا رَأْيُ{كَ|كِ} فِي وَعْدِ الْأَبِ: أَنْ يُخْبِرَ أَبْنَاءَهُ بِاسْمِ الْبَلَدِ فِي رِسَالَةٍ مُصَوَّرَةٍ؟ وَلِمَاذَا؟',
       keywords: ['اري', 'راي', 'جميل', 'رائع', 'لان', 'الابناء', 'ينتظرون', 'رساله', 'مفاجاه', 'يفرحون', 'شوق'], starters: ['أَرَى أَنَّ...', '...لِأَنَّ...'],
@@ -3863,7 +3900,7 @@ const RISALA_LESSON = {
    وخيارات الأسئلة عن هذين التفصيلين رسوم واضحة.
    ========================================================================== */
 const MOSAID_LESSON = {
-  id: 'mosaid', version: 4, forceFrom: 4, builtin: true, published: true, order: 2.5,
+  id: 'mosaid', version: 5, forceFrom: 5, builtin: true, published: true, order: 2.5,
   title: 'الاستماع والتحدث: حمد.. المعلم المساعد',
   short: 'حمد.. المعلم المساعد',
   source: 'الوحدة الثانية: عالمي الصغير — النص الثاني',
@@ -4030,6 +4067,10 @@ const MOSAID_LESSON = {
       prompt: '{صِفْ|صِفِي} مَا يَحْدُثُ فِي هَذِهِ الصُّورَةِ بِجُمْلَتَيْنِ كَامِلَتَيْنِ.',
       keywords: ['حمد', 'يحمل', 'الكتب', 'كتب', 'المعلمه', 'نوره', 'تحمل', 'مبتسم', 'تبتسم', 'فرح', 'سعيد'], starters: ['يَحْمِلُ حَمَدٌ...', 'وَالْمُعَلِّمَةُ...'],
       model: 'يَحْمِلُ حَمَدٌ الْكُتُبَ وَهُوَ مُبْتَسِمٌ. وَالْمُعَلِّمَةُ نُورَةُ تَحْمِلُ كُتُبًا أَيْضًا، وَتَنْظُرُ إِلَيْهِ بِفَرَحٍ.', expect: 2 },
+    { id: 'hs13', station: 'speak', level: 3, type: 'describe', speaker: 'hamad', indicators: ['msa'], imgs: ['book:h_p1', 'book:h_p3', 'book:h_p2', 'book:h_p4'],
+      prompt: '{أَخْبِرْنِي|أَخْبِرِينِي} بِثَلَاثِ جُمَلٍ تَامَّةٍ عَمَّا {سَمِعْتَ|سَمِعْتِ}.',
+      keywords: ['المعلمه', 'نوره', 'تختارون', 'المساعد', 'حمد', 'يوسف', 'لوحه', 'الحروف', 'اقلام', 'التلوين', 'الطاولات', 'فخر', 'التعاون'], starters: ['اخْتَارَ الطَّلَبَةُ...', 'حَمَلَ حَمَدٌ...', 'وَزَّعَ حَمَدٌ...'],
+      model: 'اخْتَارَ الطَّلَبَةُ حَمَدًا لِيَكُونَ الْمُعَلِّمَ الْمُسَاعِدَ. حَمَلَ حَمَدٌ لَوْحَةَ الْحُرُوفِ مَعَ زَمِيلِهِ يُوسُفَ. وَزَّعَ حَمَدٌ أَقْلَامَ التَّلْوِينِ عَلَى الْمَجْمُوعَاتِ.', expect: 3 },
     { id: 'hs11', station: 'speak', level: 3, type: 'opinion', speaker: 'reem', indicators: ['opinion', 'msa'], imgs: ['book:h_p1'],
       prompt: 'مَا رَأْيُ{كَ|كِ} فِي اخْتِيَارِ الطَّلَبَةِ حَمَدًا «مُعَلِّمًا مُسَاعِدًا»؟ وَلِمَاذَا؟',
       keywords: ['اري', 'راي', 'جيد', 'صحيح', 'رائع', 'لانه', 'نشيط', 'متعاون', 'يساعد', 'يحب', 'زملاءه'], starters: ['أَرَى أَنَّ...', '...لِأَنَّهُ...'],
@@ -4060,7 +4101,7 @@ const MOSAID_LESSON = {
    والأم اسمها عائشة، والمكان صريح «في المطبخ»، والعسل قبل السكب، والخاتمة «عصيرك لذيذ ومفيد».
    ========================================================================== */
 const ASIR_LESSON = {
-  id: 'asir', version: 4, forceFrom: 4, builtin: true, published: true, order: 3.5,
+  id: 'asir', version: 5, forceFrom: 5, builtin: true, published: true, order: 3.5,
   title: 'الاستماع والتحدث: مريم والعصير الطازج',
   short: 'مريم والعصير الطازج',
   source: 'الوحدة الثالثة: صحتي — النص الثاني',
@@ -4227,6 +4268,10 @@ const ASIR_LESSON = {
       prompt: '{صِفْ|صِفِي} مَا يَحْدُثُ فِي هَذِهِ الصُّورَةِ بِجُمْلَتَيْنِ كَامِلَتَيْنِ.',
       keywords: ['مريم', 'تقدم', 'تعطي', 'كوب', 'العصير', 'والدها', 'الاب', 'يبتسم', 'مبتسم', 'يشكر', 'فرح'], starters: ['تُقَدِّمُ مَرْيَمُ...', 'وَالْأَبُ...'],
       model: 'تُقَدِّمُ مَرْيَمُ كُوبَ الْعَصِيرِ لِوَالِدِهَا. وَالْأَبُ يَبْتَسِمُ وَيَشْكُرُهَا.', expect: 2 },
+    { id: 'js13', station: 'speak', level: 3, type: 'describe', speaker: 'reem', indicators: ['msa'], imgs: ['book:j_p1', 'book:j_p2', 'book:j_p3', 'book:j_p4'],
+      prompt: '{أَخْبِرْنِي|أَخْبِرِينِي} بِثَلَاثِ جُمَلٍ تَامَّةٍ عَمَّا {سَمِعْتَ|سَمِعْتِ}.',
+      keywords: ['عاد', 'العمل', 'ظهرا', 'مريم', 'تساعد', 'المطبخ', 'قطعت', 'عصر', 'العسل', 'سكبت', 'اكواب', 'شرائح', 'لذيذ', 'مفيد'], starters: ['عَادَ وَالِدُ مَرْيَمَ...', 'عَصَرَتْ مَرْيَمُ...', 'زَيَّنَتْ مَرْيَمُ...'],
+      model: 'عَادَ وَالِدُ مَرْيَمَ مِنَ الْعَمَلِ ظُهْرًا. عَصَرَتْ مَرْيَمُ الْبُرْتُقَالَ بِإِشْرَافِ أُمِّهَا. زَيَّنَتْ مَرْيَمُ الْأَكْوَابَ بِشَرَائِحِ الْبُرْتُقَالِ.', expect: 3 },
     // سؤال الكتاب الشفوي (الربط بالحياة)
     { id: 'js11', station: 'speak', level: 3, type: 'opinion', speaker: 'reem', indicators: ['opinion', 'msa'], imgs: ['book:j_p2'],
       prompt: 'كَيْفَ {تُسَاعِدُ أُمَّكَ|تُسَاعِدِينَ أُمَّكِ} فِي الْمَطْبَخِ بِطَرِيقَةٍ آمِنَةٍ؟ وَلِمَاذَا؟',
@@ -4407,7 +4452,7 @@ const KID_LINES = {
   ready: 'هَلْ {أَنْتَ مُسْتَعِدٌّ|أَنْتِ مُسْتَعِدَّةٌ} لِلِاسْتِمَاعِ وَالتَّحَدُّثِ؟',
   pressStart: '{اضْغَطْ|اضْغَطِي} عَلَى زِرِّ «{ابْدَأْ|ابْدَئِي} رِحْلَتِي».',
   pickName: '{اضْغَطْ|اضْغَطِي} عَلَى اسْمِ{كَ|كِ} وَصُورَتِ{كَ|كِ}.',
-  code: '{اضْغَطْ|اضْغَطِي} عَلَى صُوَرِ رَمْزِ{كَ|كِ} السِّرِّيِّ بِالتَّرْتِيبِ.',
+  code: '{اضْغَطْ|اضْغَطِي} أَوَّلَ حَرْفٍ مِنِ اسْمِ{كَ|كِ}، ثُمَّ رَقْمَ{كَ|كِ}.',
   wait: '{انْتَظِرْ|انْتَظِرِي} قَلِيلًا ثُمَّ {حَاوِلْ|حَاوِلِي} مَرَّةً أُخْرَى، وَ{يُمْكِنُكَ|يُمْكِنُكِ} أَنْ {تَطْلُبَ|تَطْلُبِي} الْمُسَاعَدَةَ مِنْ مُعَلِّمَتِ{كَ|كِ}.',
   tryAgain: '{حَاوِلْ|حَاوِلِي} مَرَّةً أُخْرَى.',
   map: 'هَذِهِ خَرِيطَةُ رِحْلَتِ{كَ|كِ}. {ابْدَأْ|ابْدَئِي} بِمَحَطَّةِ الِاسْتِمَاعِ، ثُمَّ {انْتَقِلْ|انْتَقِلِي} إِلَى الْمَحَطَّاتِ التَّالِيَةِ.',
@@ -5979,7 +6024,10 @@ function analyzeTranscript(text, task, lesson, acoustic) {
   });
   // العامية
   const colloquial = [];
-  words.forEach((w) => { if (Object.prototype.hasOwnProperty.call(COLLOQUIAL, w) && COLLOQUIAL[w]) colloquial.push({ word: w, msa: COLLOQUIAL[w] }); });
+  // «زين» العامية (حسن) تُكتب كالفعل الفصيح «زيّن»؛ فإن تلاها اسم معرّف أو اسم شخصية فهي الفعل: «زيّن حمدٌ السلطة»
+  const names = new Set((lesson && lesson.characters ? lesson.characters : []).flatMap((c) => tokenizeAr(c.name || '')));
+  const verbUse = (w, i) => w === 'زين' && words[i + 1] && (words[i + 1].startsWith('ال') || names.has(words[i + 1]));
+  words.forEach((w, i) => { if (Object.prototype.hasOwnProperty.call(COLLOQUIAL, w) && COLLOQUIAL[w] && !verbUse(w, i)) colloquial.push({ word: w, msa: COLLOQUIAL[w] }); });
   // التكرار والكلمات الحشوية
   const repeats = [];
   for (let i = 1; i < words.length; i++) if (words[i] === words[i - 1] && words[i].length > 1) repeats.push(words[i]);
@@ -6443,7 +6491,7 @@ function resetViewState() {
   if (V['teacher-lessons']) V['teacher-lessons'].draft = null;
   if (V['student-lesson']) V['student-lesson'].st = null;
   if (V['student-studio']) V['student-studio'].st = null;
-  if (V['student-login']) V['student-login'].state = { sid: null, code: [], fails: 0, lockUntil: 0, codeOnly: false };
+  if (V['student-login']) V['student-login'].state = { sid: null, letter: null, fails: 0, lockUntil: 0, codeOnly: false };
 }
 async function switchMode(mode) {
   Auth.logout();
@@ -6543,7 +6591,7 @@ async function boot() {
   const start = location.hash.slice(1);
   const name = start && App.views[start] ? start : Auth.role === 'student' ? 'student-home' : Auth.role === 'teacher' ? 'teacher-dashboard' : 'home';
   await App.go(name, {}, { replace: true });
-  window.__fasaha = { App, Store, Auth, TTS, artSVG, analyzeSignal, analyzeTranscript, suggestIndicators, levelFromCount, levelFromQuestions, levelFromAvg, lessonListening, lessonSpeaking, listeningStats, speakingStats, arCount, voiceKey, ttsPrepare, Voice, AudioBus, SFX, SFX_LABELS, Player, PhraseIndex, phraseId, measureLUFS, kWeightCoefs, wsolaStretch, speechRegions, analyzeVoiceBuffer, analyzeVoiceBlob, renderVoiceChain, clipWordTimes, voicePhrases, pilotPhrases, VoiceProviders, generateVoices, voiceScriptCSV, exportVoicePack, importVoicePack, AudioUnlock, VOICE_STYLE, decodeAudio, tashkeelComplete, tashkeelWord, tashkeelCheck, tashkeelReport, tashkeelIPA, tashkeelForSpeech, genderWords, PronLex: typeof PronLex !== 'undefined' ? PronLex : null, version: FASAHA_VERSION + '.0' };
+  window.__fasaha = { App, Store, Auth, codeLetter, studentCode, codeText, TTS, artSVG, analyzeSignal, analyzeTranscript, suggestIndicators, levelFromCount, levelFromQuestions, levelFromAvg, lessonListening, lessonSpeaking, listeningStats, speakingStats, arCount, voiceKey, ttsPrepare, Voice, AudioBus, SFX, SFX_LABELS, Player, PhraseIndex, phraseId, measureLUFS, kWeightCoefs, wsolaStretch, speechRegions, analyzeVoiceBuffer, analyzeVoiceBlob, renderVoiceChain, clipWordTimes, voicePhrases, pilotPhrases, VoiceProviders, generateVoices, voiceScriptCSV, exportVoicePack, importVoicePack, AudioUnlock, VOICE_STYLE, decodeAudio, tashkeelComplete, tashkeelWord, tashkeelCheck, tashkeelReport, tashkeelIPA, tashkeelForSpeech, genderWords, PronLex: typeof PronLex !== 'undefined' ? PronLex : null, version: FASAHA_VERSION + '.0' };
 }
 document.addEventListener('DOMContentLoaded', () => boot().catch((e) => { console.error(e); document.body.innerHTML = '<p style="padding:24px;font-family:sans-serif">تعذّر تشغيل المنصة: ' + esc(e.message) + '</p>'; }));
 
@@ -6716,7 +6764,7 @@ App.views['home'] = {
    ========================================================================== */
 App.views['student-login'] = {
   title: 'دخول الطالب', kid: true,
-  state: { sid: null, code: [], fails: 0, lockUntil: 0, codeOnly: false },
+  state: { sid: null, letter: null, fails: 0, lockUntil: 0, codeOnly: false },
   render() {
     const st = this.state;
     const students = Store.students();
@@ -6743,13 +6791,18 @@ App.views['student-login'] = {
     }
     const locked = Date.now() < st.lockUntil;
     const g0 = s ? s.gender : classG();
+    // الحروف الأولى لأسماء الفصل كما كُتبت، والأرقام من 1 إلى أكبر رقم في الفصل
+    const letters = [...new Set(students.map((x) => codeLetter(x.name)))].sort((a, b) => a.localeCompare(b, 'ar'));
+    const nums = Array.from({ length: students.reduce((m, x) => Math.max(m, x.num || 0), 0) }, (_, i) => i + 1);
     const prompt = gtext(KID_LINES.code, g0);
     return html`<div class="bg-geo" style="min-height:100%">${head}<div class="kid-main"><div class="code-wrap">
       ${s ? html`<div style="display:grid;justify-items:center;gap:6px">${avatarSVG(s.avatar)}<h2 class="kid-title">${s.name}</h2></div>` : html`<h2 class="kid-title">رمزي السري</h2>`}
       <div class="bubble reem" style="max-width:520px"><span class="say">${prompt}</span>${sayBtn(prompt, 'reem')}</div>
-      <div class="code-slots" id="slots">${[0, 1, 2].map((i) => html`<div class="code-slot ${st.code[i] != null ? 'filled' : ''}">${st.code[i] != null ? raw(symbolSVG(st.code[i])) : ''}</div>`)}</div>
+      <div class="code-slots code-txt" id="slots"><div class="code-slot ${st.letter ? 'filled' : ''}" aria-label="الحرف">${st.letter || ''}</div><span class="code-dash" aria-hidden="true">-</span><div class="code-slot" aria-label="الرقم"></div></div>
       ${locked ? html`<div class="note warn">${icon('lock')}<span class="read">${gtext(KID_LINES.wait, g0)}</span></div>` : ''}
-      <div class="code-pad">${SYMBOLS.map((sym, i) => html`<button class="code-key" data-act="key" data-i="${i}" ${locked ? 'disabled' : ''} aria-label="${sym.name}">${raw(symbolSVG(i))}<span class="k-name">${sym.name}</span></button>`)}</div>
+      ${!st.letter
+        ? html`<div class="code-pad code-pad-txt">${letters.map((l) => html`<button class="code-key code-key-txt" data-act="letter" data-l="${l}" ${locked ? 'disabled' : ''} aria-label="حرف ${l}">${l}</button>`)}</div>`
+        : html`<div class="code-pad code-pad-txt nums">${nums.map((n) => html`<button class="code-key code-key-txt" data-act="num" data-n="${n}" ${locked ? 'disabled' : ''} aria-label="الرقم ${n}">${n}</button>`)}</div>`}
       <div style="display:flex;gap:10px;flex-wrap:wrap;justify-content:center">
         <button class="btn" data-act="clear">${icon('replay')}${gtext('{امْسَحْ|امْسَحِي}', g0)}</button>
         <button class="btn ghost" data-act="back-list">${icon('arrowR')}${listVisible ? 'اختيار اسم آخر' : 'رجوع'}</button>
@@ -6757,25 +6810,28 @@ App.views['student-login'] = {
     </div></div></div>`;
   },
   actions: {
-    pick(el) { SFX.play('tap'); this.state = { ...this.state, sid: el.dataset.id, code: [] }; App.refresh(); },
-    'code-only'() { this.state = { ...this.state, codeOnly: true, sid: null, code: [] }; App.refresh(); },
-    'back-list'() { this.state = { sid: null, code: [], fails: this.state.fails, lockUntil: this.state.lockUntil, codeOnly: false }; if (Store.prefs.studentListVisible === false) App.go('home'); else App.refresh(); },
-    clear() { this.state.code = []; App.refresh(); },
-    async key(el) {
+    pick(el) { SFX.play('tap'); this.state = { ...this.state, sid: el.dataset.id, letter: null }; App.refresh(); },
+    'code-only'() { this.state = { ...this.state, codeOnly: true, sid: null, letter: null }; App.refresh(); },
+    'back-list'() { this.state = { sid: null, letter: null, fails: this.state.fails, lockUntil: this.state.lockUntil, codeOnly: false }; if (Store.prefs.studentListVisible === false) App.go('home'); else App.refresh(); },
+    clear() { this.state.letter = null; App.refresh(); },
+    letter(el) {
       const st = this.state; if (Date.now() < st.lockUntil) return;
+      SFX.play('tap'); st.letter = el.dataset.l; App.refresh();
+    },
+    async num(el) {
+      const st = this.state; if (Date.now() < st.lockUntil || !st.letter) return;
       SFX.play('tap');
-      st.code.push(Number(el.dataset.i));
-      if (st.code.length < 3) { App.refresh(); return; }
+      const code = { letter: st.letter, num: Number(el.dataset.n) };
       let sid = st.sid;
-      if (!sid) { const m = Store.students().find((x) => (x.code || []).join('-') === st.code.join('-')); sid = m ? m.id : null; }
-      if (sid && Auth.loginStudent(sid, st.code)) {
+      if (!sid) { const m = Store.students().find((x) => { const c = studentCode(x); return c && c.letter === code.letter && c.num === code.num; }); sid = m ? m.id : null; }
+      if (sid && Auth.loginStudent(sid, code)) {
         SFX.play('correct');
-        this.state = { sid: null, code: [], fails: 0, lockUntil: 0, codeOnly: false };
+        this.state = { sid: null, letter: null, fails: 0, lockUntil: 0, codeOnly: false };
         await Store.logEvent('login', 'دخول إلى المنصة', sid);
         App.go('student-welcome');
         return;
       }
-      st.fails++; st.code = [];
+      st.fails++; st.letter = null;
       SFX.play('retry');
       if (st.fails >= 5) { st.lockUntil = Date.now() + 30000; st.fails = 0; setTimeout(() => App.current === this && App.refresh(), 30500); }
       App.refresh().then(() => { const s = $('#slots'); if (s) s.classList.add('anim-shake'); });
@@ -7732,7 +7788,7 @@ App.views['teacher-dashboard'] = {
     return html`
       ${pageHead(`أهلًا، ${(Store.teacher || {}).name || ''}`, html`الأسبوع ${week} من خطة التطبيق: ${plan[week - 1] ? plan[week - 1].title : ''}`, html`<button class="btn" data-go="teacher-students">${icon('userPlus')}إضافة طالب</button><button class="btn primary" data-go="teacher-recordings">${icon('waves')}مراجعة التسجيلات${pending ? html` <span class="chip gold">${pending}</span>` : ''}</button>`)}
       ${backupReminder()}
-      ${!students.length ? html`<div class="card" style="margin-bottom:18px"><div class="empty">${icon('users')}<h3>ابدئي بإضافة أسماء الطلاب</h3><p>أضيفي الطلاب يدويًا، وسيحصل كل منهم على رمز دخول مصوّر خاص به.</p><button class="btn primary" data-go="teacher-students">${icon('userPlus')}إضافة الطلاب</button></div></div>` : ''}
+      ${!students.length ? html`<div class="card" style="margin-bottom:18px"><div class="empty">${icon('users')}<h3>ابدئي بإضافة أسماء الطلاب</h3><p>أضيفي الطلاب يدويًا، وسيحصل كل منهم على رمز دخول: أول حرف من اسمه ورقمه.</p><button class="btn primary" data-go="teacher-students">${icon('userPlus')}إضافة الطلاب</button></div></div>` : ''}
       <div class="kpis">
         <div class="kpi"><span class="k-l">${icon('users')}إجمالي الطلاب</span><span class="k-v">${students.length}</span></div>
         <div class="kpi"><span class="k-l">${icon('flag')}أكملوا جميع المحطات</span><span class="k-v">${completed}<small> / ${students.length}</small></span></div>
@@ -7771,6 +7827,7 @@ function studentForm(s = {}) {
   const c = s.consent || {};
   return html`<form id="stu-form" class="form-grid">
     <div class="field"><label for="f-name">الاسم</label><input id="f-name" class="input" value="${s.name || ''}" required></div>
+    <div class="field"><label for="f-num">الرقم في الفصل</label><input id="f-num" class="input" type="number" min="1" max="99" step="1" value="${s.num || Store.nextStudentNum()}" required><span class="help">رمز الدخول: أول حرف من الاسم ثم هذا الرقم، مثل «م - 1».</span></div>
     <div class="field"><label for="f-gender">الجنس (لصيغ المخاطبة)</label><select id="f-gender" class="select"><option value="f" ${s.gender !== 'm' ? 'selected' : ''}>طالبة</option><option value="m" ${s.gender === 'm' ? 'selected' : ''}>طالب</option></select></div>
     <div class="field"><label for="f-level">المستوى اللغوي الابتدائي</label><select id="f-level" class="select">${SCALE_LEVELS.map((l) => html`<option value="${l}" ${Math.min(3, s.initialLevel || 2) === l ? 'selected' : ''}>${l} — ${LEVELS[l].name}</option>`)}</select><span class="help">بحسب بطاقتي الملاحظة: جيد، أو متوسط، أو يحتاج إلى دعم.</span></div>
     <div class="field"><label for="f-path">المسار التعليمي</label><select id="f-path" class="select"><option value="auto" ${s.pathMode !== 'manual' ? 'selected' : ''}>تلقائي (يقترحه النظام)</option>${Object.entries(PATHS).map(([k, p]) => html`<option value="${k}" ${s.pathMode === 'manual' && s.path === k ? 'selected' : ''}>${p.name} (تحديد يدوي)</option>`)}</select></div>
@@ -7790,7 +7847,7 @@ function studentForm(s = {}) {
 function readStudentForm(m) {
   const pathV = $('#f-path', m).value;
   return {
-    name: $('#f-name', m).value.trim(), gender: $('#f-gender', m).value, initialLevel: Number($('#f-level', m).value),
+    name: $('#f-name', m).value.trim(), num: Number($('#f-num', m).value), gender: $('#f-gender', m).value, initialLevel: Number($('#f-level', m).value),
     pathMode: pathV === 'auto' ? 'auto' : 'manual', path: pathV === 'auto' ? 'core' : pathV,
     avatar: $('#f-avatar', m).value, notes: $('#f-notes', m).value.trim(), group: $('#f-group', m).value || null, nonNative: $('#f-nn', m).checked, unlocked: $('#f-unlock', m).checked ? { '*': true } : {},
     consent: { parent: $('#c-parent', m).checked, audio: $('#c-audio', m).checked, cloud: $('#c-cloud', m).checked, date: $('#c-date', m).value ? new Date($('#c-date', m).value).getTime() : null },
@@ -7801,9 +7858,9 @@ function bindAvatarPicker(m) {
 }
 function loginCardsHTML(list) {
   return html`<div class="print-root"><div class="report-doc"><div class="report-page">
-    <div class="rp-head">${brandMark()}<div><h1>بطاقات دخول الطلاب</h1><div class="muted">قصّي البطاقات وسلّميها للطلاب. الرمز: ثلاث صور تُضغط بالترتيب.</div></div><div class="rp-meta">${(Store.teacher || {}).className || ''}<br>${fmtDate(Date.now())}</div></div>
+    <div class="rp-head">${brandMark()}<div><h1>بطاقات دخول الطلاب</h1><div class="muted">قصّي البطاقات وسلّميها للطلاب. الرمز: أول حرف من الاسم، ثم الرقم.</div></div><div class="rp-meta">${(Store.teacher || {}).className || ''}<br>${fmtDate(Date.now())}</div></div>
     ${Store.mode === 'demo' ? html`<span class="rp-demo">بيانات تجريبية</span>` : ''}
-    <div class="login-cards">${list.map((s) => html`<div class="login-card">${avatarSVG(s.avatar)}<b style="font-size:1.1rem">${s.name}</b><div class="lc-code">${(s.code || []).map((i) => raw(symbolSVG(i)))}</div><small class="muted">${(s.code || []).map((i) => SYMBOLS[i].name).join(' ← ')}</small></div>`)}</div>
+    <div class="login-cards">${list.map((s) => html`<div class="login-card">${avatarSVG(s.avatar)}<b style="font-size:1.1rem">${s.name}</b><div class="lc-code">${codeText(s)}</div><small class="muted">الحرف، ثم الرقم</small></div>`)}</div>
   </div></div></div>`;
 }
 App.views['teacher-students'] = {
@@ -7813,7 +7870,7 @@ App.views['teacher-students'] = {
     const q = normalizeAr(this.q || '');
     const list = Store.students().filter((s) => !q || normalizeAr(s.name).includes(q));
     return html`
-      ${pageHead('إدارة الطلاب', `${studentsCount(Store.students())}. أضيفي الأسماء يدويًا؛ يحصل كل طالب على رمز دخول مصوّر وملف مستقل.`, html`<button class="btn" data-act="cards">${icon('print')}بطاقات الدخول</button><button class="btn primary" data-act="add">${icon('userPlus')}إضافة طالب</button>`)}
+      ${pageHead('إدارة الطلاب', `${studentsCount(Store.students())}. أضيفي الأسماء يدويًا؛ يحصل كل طالب على رمز دخول (أول حرف من اسمه ورقمه) وملف مستقل.`, html`<button class="btn" data-act="cards">${icon('print')}بطاقات الدخول</button><button class="btn primary" data-act="add">${icon('userPlus')}إضافة طالب</button>`)}
       <div class="filters"><div class="field" style="flex:1"><label for="q">بحث عن طالب</label><input id="q" class="input" data-input="search" value="${this.q}" placeholder="اكتبي جزءًا من الاسم"></div>
         <div class="field"><label for="vis">قائمة الأسماء في دخول الطالب</label><select id="vis" class="select" data-change="vis"><option value="1" ${Store.prefs.studentListVisible !== false ? 'selected' : ''}>تظهر الأسماء والصور</option><option value="0" ${Store.prefs.studentListVisible === false ? 'selected' : ''}>مخفية (الدخول بالرمز فقط)</option></select></div></div>
       ${list.length ? html`<div class="table-wrap"><table class="t"><thead><tr><th>الطالب</th><th>المستوى الابتدائي</th><th>المسار</th><th>الاستماع</th><th>التحدث</th><th class="num">النجوم</th><th>الموافقة</th><th>رمز الدخول</th><th></th></tr></thead><tbody>
@@ -7824,7 +7881,7 @@ App.views['teacher-students'] = {
           <td>${lvlChip(sm.ls.level, '—')}</td><td>${lvlChip(sm.sp.level, '—')}</td>
           <td class="num">${sm.stars}</td>
           <td>${s.consent && s.consent.audio ? html`<span class="chip green">${icon('check')}مكتملة</span>` : html`<span class="chip red">${icon('alert')}غير مسجّلة</span>`}</td>
-          <td><span style="display:inline-flex;gap:4px">${(s.code || []).map((i) => raw(`<span style="width:30px;height:30px;display:inline-block">${symbolSVG(i)}</span>`))}</span></td>
+          <td><b class="code-chip">${codeText(s)}</b></td>
           <td style="white-space:nowrap"><button class="btn sm" data-go="teacher-student" data-id="${s.id}">الملف</button> <button class="btn sm icon-only" data-act="edit" data-id="${s.id}" aria-label="تعديل ${s.name}">${icon('edit')}</button> <button class="btn sm icon-only" data-act="del" data-id="${s.id}" aria-label="حذف ${s.name}">${icon('trash')}</button></td></tr>`; })}
       </tbody></table></div>` : html`<div class="card"><div class="empty">${icon('users')}<p>${this.q ? 'لا نتائج مطابقة.' : 'لا يوجد طلاب بعد.'}</p>${this.q ? '' : html`<button class="btn primary" data-act="add">${icon('userPlus')}إضافة أول طالب</button>`}</div></div>`}`;
   },
@@ -7833,18 +7890,22 @@ App.views['teacher-students'] = {
   actions: {
     async add() {
       const data = await openModal({ title: 'إضافة طالب جديد', wide: true, body: studentForm(), onMount: bindAvatarPicker,
-        actions: [{ label: 'حفظ الطالب', icon: 'save', validate: (m) => { if (!$('#f-name', m).value.trim()) { toast('اكتبي اسم الطالب.', 'err'); return false; } return true; }, value: (m) => readStudentForm(m) }, { label: 'إلغاء', value: null }] });
+        actions: [{ label: 'حفظ الطالب', icon: 'save', validate: (m) => { if (!$('#f-name', m).value.trim()) { toast('اكتبي اسم الطالب.', 'err'); return false; } if (!Store.numFree($('#f-num', m).value)) { toast('الرقم مستخدم لطالب آخر أو غير صحيح. اختاري رقمًا من 1 إلى 99.', 'err'); return false; } return true; }, value: (m) => readStudentForm(m) }, { label: 'إلغاء', value: null }] });
       if (!data) return;
       const s = await Store.addStudent(data);
-      toast(`أُضيف ${s.name}. رمز الدخول: ${s.code.map((i) => SYMBOLS[i].name).join(' ← ')}`, 'ok', 5000);
+      toast(`أُضيف ${s.name}. رمز الدخول: ${codeText(s)}`, 'ok', 5000);
       App.refresh();
     },
     async edit(el) {
       const s = Store.student(el.dataset.id); if (!s) return;
-      const data = await openModal({ title: 'تعديل بيانات الطالب', wide: true, body: html`${studentForm(s)}<div class="note" style="margin-top:12px">${icon('key')}<span>رمز الدخول الحالي: <b>${s.code.map((i) => SYMBOLS[i].name).join(' ← ')}</b></span></div>`, onMount: bindAvatarPicker,
-        actions: [{ label: 'حفظ التعديلات', icon: 'save', validate: (m) => !!$('#f-name', m).value.trim(), value: (m) => readStudentForm(m) }, { label: 'رمز دخول جديد', cls: '', value: 'newcode' }, { label: 'إلغاء', value: null }] });
-      if (data === 'newcode') { await Store.updateStudent(s.id, { code: Store.newPictureCode() }); toast('أُنشئ رمز دخول جديد. اطبعي بطاقة الدخول مرة أخرى.', 'ok'); }
-      else if (data) { await Store.updateStudent(s.id, data); toast('حُفظت التعديلات.', 'ok'); }
+      const data = await openModal({ title: 'تعديل بيانات الطالب', wide: true, body: html`${studentForm(s)}<div class="note" style="margin-top:12px">${icon('key')}<span>رمز الدخول الحالي: <b>${codeText(s)}</b>. يتغير إذا غيّرتِ أول حرف من الاسم أو الرقم.</span></div>`, onMount: bindAvatarPicker,
+        actions: [{ label: 'حفظ التعديلات', icon: 'save', validate: (m) => { if (!$('#f-name', m).value.trim()) { toast('اكتبي اسم الطالب.', 'err'); return false; } if (!Store.numFree($('#f-num', m).value, s.id)) { toast('الرقم مستخدم لطالب آخر أو غير صحيح. اختاري رقمًا من 1 إلى 99.', 'err'); return false; } return true; }, value: (m) => readStudentForm(m) }, { label: 'إلغاء', value: null }] });
+      if (data) {
+        const before = codeText(s);
+        await Store.updateStudent(s.id, data);
+        const after = codeText(Store.student(s.id));
+        toast(after !== before ? `حُفظت التعديلات. رمز الدخول الجديد: ${after}. اطبعي بطاقة الدخول مرة أخرى.` : 'حُفظت التعديلات.', 'ok', after !== before ? 6000 : 3000);
+      }
       App.refresh();
     },
     async del(el) {
@@ -9061,8 +9122,8 @@ App.views['teacher-guide'] = {
     const sec = (n, t, items) => html`<div class="rp-sec"><h2>${n}. ${t}</h2><ol>${items.map((x) => html`<li>${raw(x)}</li>`)}</ol></div>`;
     return html`<div class="report-tools no-print"><b style="font-size:1.2rem">دليل استخدام مختصر للمعلمة</b><span style="flex:1"></span><button class="btn primary" data-act="print">${icon('print')}طباعة الدليل</button></div>
       <div class="print-root"><div class="report-doc"><div class="report-page">${rpHead('دليل المعلمة المختصر', 'منصة فصاحة: رحلتي مع ريم وحمد')}
-        ${sec(1, 'البدء', ['على أجهزة ويندوز: شغّلي المنصة بالنقر على اختصار «فصاحة» في سطح المكتب (يُنشئه ملف Start-Fasaha عند أول تشغيل)، فتُفتح في نافذة مستقلة بمتصفح Edge، وتُحفظ البيانات على الجهاز نفسه.', 'أنشئي حساب المعلمة بكلمة مرور قوية؛ تُحفظ مشفّرة ولا تُرسل إلى أي جهة.', 'من «الطلاب» أضيفي الأسماء يدويًا، واختاري لكل طالب صورة رمزية ومستوى ابتدائيًا. يحصل كل طالب تلقائيًا على رمز دخول من ثلاث صور.', 'سجّلي موافقة وليّ الأمر لكل طالب، وفعّلي «حفظ التسجيلات» لمن وقّع على الموافقة.', 'اطبعي «بطاقات الدخول» وسلّميها للطلاب.'])}
-        ${sec(2, 'في الحصة', ['يفتح الطالب «بوابة الطالب»، ويضغط اسمه ثم صور رمزه بالترتيب.', 'تبدأ الرحلة من محطة الاستماع: التعرف على الشخصيات بالضغط على الأرقام، ثم الاستماع إلى القصة بصورها وكلماتها المتزامنة.', 'تُفتح المحطات بالتتابع: الفهم ← التحدث ← التحدي ← الإبداع والتعبير. ويمكنك فتحها جميعًا لطالب من «تعديل» في صفحة الطلاب، أو لكل الطلاب من «الدروس والمحتوى».', 'في «استوديو فصاحة» يسجّل الطالب إجابته، ويستمع إليها، ويعيد التسجيل، ثم يحفظ ويرسل إليك.'])}
+        ${sec(1, 'البدء', ['على أجهزة ويندوز: شغّلي المنصة بالنقر على اختصار «فصاحة» في سطح المكتب (يُنشئه ملف Start-Fasaha عند أول تشغيل)، فتُفتح في نافذة مستقلة بمتصفح Edge، وتُحفظ البيانات على الجهاز نفسه.', 'أنشئي حساب المعلمة بكلمة مرور قوية؛ تُحفظ مشفّرة ولا تُرسل إلى أي جهة.', 'من «الطلاب» أضيفي الأسماء يدويًا، واختاري لكل طالب صورة رمزية ومستوى ابتدائيًا. يحصل كل طالب تلقائيًا على رمز دخول: أول حرف من اسمه ثم رقمه، مثل «م - 1». ويمكنك تغيير الرقم من «تعديل».', 'سجّلي موافقة وليّ الأمر لكل طالب، وفعّلي «حفظ التسجيلات» لمن وقّع على الموافقة.', 'اطبعي «بطاقات الدخول» وسلّميها للطلاب.'])}
+        ${sec(2, 'في الحصة', ['يفتح الطالب «بوابة الطالب»، ويضغط اسمه، ثم أول حرف من اسمه، ثم رقمه.', 'تبدأ الرحلة من محطة الاستماع: التعرف على الشخصيات بالضغط على الأرقام، ثم الاستماع إلى القصة بصورها وكلماتها المتزامنة.', 'تُفتح المحطات بالتتابع: الفهم ← التحدث ← التحدي ← الإبداع والتعبير. ويمكنك فتحها جميعًا لطالب من «تعديل» في صفحة الطلاب، أو لكل الطلاب من «الدروس والمحتوى».', 'في «استوديو فصاحة» يسجّل الطالب إجابته، ويستمع إليها، ويعيد التسجيل، ثم يحفظ ويرسل إليك.'])}
         ${sec(3, 'سلّم التقدير: بطاقتا الملاحظة', ['تعتمد المنصة بطاقتي الملاحظة في مهارتي الاستماع والتحدث: خمسة مؤشرات لكل مهارة، ولكل مؤشر ثلاثة مستويات: <b>جيد (3)</b>، و<b>متوسط (2)</b>، و<b>يحتاج إلى دعم (1)</b>.', '<b>الاستماع</b>: ذكر أسماء الشخصيات، وذكر أسماء الأماكن، وتحديد عبارات الزمان كما في حصر الاستجابات المتوقعة لكل نص («جيد» لمن يذكرها جميعًا، و«متوسط» لمن ينسى واحدًا فقط، و«يحتاج إلى دعم» لمن ينسى اثنين أو أكثر رغم المساعدة)، والإجابة عن الأسئلة المباشرة المحددة لكل نص على مقياس خمسة أسئلة (4–5 جيد، 3 متوسط، سؤالان فأقل يحتاج إلى دعم)، واختيار المعنى العام (دون مساعدة جيد، وبعد إعادة التوجيه متوسط، وغير الصحيح بعد إعادة التوجيه يحتاج إلى دعم).', 'يُحسب مستوى الاستماع في كل درس آليًا من <b>المحاولة الأولى</b> في أنشطة الفهم والتحدي المرتبطة بالمؤشرات، ويُخصم الاختيار الخاطئ في أنشطة «اختيار كل الإجابات»، وتُراعى المحاولة بعد التلميح في التمييز بين «متوسط» و«يحتاج إلى دعم». الأنشطة غير المرتبطة بمؤشر تبقى للتدريب ولا تدخل في البطاقة. من ملف الطالب ← «نتائج الدروس» عدّلي أي مؤشر بملاحظتك الصفية ثم «اعتماد البطاقة».', '<b>التحدث</b>: التحدث بالفصحى بجمل خبرية، ووصف مظهر الشخصيات، والتعبير عن المشاعر إزاء الشخصيات، وإعادة سرد أحداث متتابعة، وتقديم مقترح أو رأي متعلق بأحداث النص. لكل مهمة مؤشراتها المستهدفة، ويُلاحظ مؤشر الفصحى في كل مهمة تتطلب جملًا. ولكل نص <b>بطاقة تحدث</b> في ملف الطالب ← «نتائج الدروس»: تقترح المنصة مستوى كل مؤشر من التسجيلات المعتمدة في ذلك النص، وتحددين أنتِ الدرجة ثم «اعتماد البطاقة». ومن هناك تطبعين بطاقة الملاحظة للنص بشكل الاستمارة المعتمدة.', 'المستوى العام: متوسط المؤشرات 2.5 فأعلى «جيد»، ومن 1.5 إلى أقل من 2.5 «متوسط»، وأقل من 1.5 «يحتاج إلى دعم». ومجموع البطاقة الكاملة من 15.'])}
         ${sec(4, 'مراجعة التسجيلات واعتماد التقييم', ['من «السجل الصوتي» افتحي أي تسجيل جديد، واستمعي إليه.', 'اكتبي ما قاله الطالب (أو صحّحي التفريغ الآلي) ثم «تحليل النص»؛ فتقترح المنصة مستوى للمؤشرات المستهدفة مع أدلتها (الجمل والعامية، والصفات، وكلمات الشعور والسبب، وترتيب الأحداث، وصيغ الرأي).', 'الخلايا المنقطة الذهبية مقترحات فقط. قدّري كل مؤشر مستهدف بنفسك، ويمكنك إضافة مؤشر آخر من البطاقة، ثم «اعتماد التقييم».', 'خريطة الطلاقة وزمن الكلام والتوقفات <b>أدلة صوتية داعمة</b> لا تدخل في سلّم التقدير.', 'لا تدخل في المتوسطات والتقارير إلا التقييمات التي اعتمدتِها. والتقييمات القديمة المعتمدة بسلّم الدرجات السابق (من 20) محفوظة كما هي وتظهر بعلامة «السلم السابق»، ويمكنك إعادة تقديرها بالبطاقة الحالية.'])}
         ${sec(5, 'فهم المؤشرات الصوتية الداعمة', ['<b>نسبة الاسترسال</b>: زمن الكلام الفعلي مقسومًا على زمن الحديث من أول كلمة إلى آخر كلمة.', '<b>التوقف الطبيعي</b>: أقل من ثانيتين افتراضيًا، وهو طبيعي لتفكير طفل في الصف الأول.', '<b>التوقف الطويل والطويل جدًا</b>: مؤشرات تستحق الاستماع، لا أحكام. يمكن تعديل الحدود من الإعدادات.', '<b>التكرار المتتالي</b> يظهر ملاحظةً صوتية فقط، والمنصة لا تشخّص التلعثم أو اضطرابات النطق.'])}
