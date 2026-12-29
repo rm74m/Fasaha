@@ -494,13 +494,6 @@ table.t td.num, table.t th.num { text-align: center; font-variant-numeric: tabul
 .kid-sub { font-family: var(--font-read); font-size: 1.15rem; color: var(--text-2); }
 
 /* ---------- دخول الطالب ---------- */
-.who-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 14px; margin-top: 18px; }
-.who {
-  display: grid; justify-items: center; gap: 8px; padding: 16px 10px; background: #fff; border: 2px solid var(--line);
-  border-radius: var(--r-l); box-shadow: var(--sh-1); font-weight: 700; font-size: 1.1rem; transition: transform .15s var(--ease), border-color .2s;
-}
-.who:hover { transform: translateY(-2px); border-color: var(--violet-300); }
-.who .av { width: 84px; height: 84px; }
 .code-wrap { display: grid; gap: 18px; justify-items: center; max-width: 560px; margin: 0 auto; text-align: center; }
 .code-slots { display: flex; gap: 14px; direction: rtl; }
 .code-slot { width: 84px; height: 84px; border-radius: 24px; border: 3px dashed var(--violet-300); background: #fff; display: grid; place-items: center; }
@@ -1225,7 +1218,7 @@ const ICONS = {"home":"<path d=\"M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8\"/><
 
 /* ===== 01-utils.js ===== */
 /** رقم إصدار المنصة: يظهر في تذييل الصفحة الرئيسية وفي أدوات الاختبار */
-const FASAHA_VERSION = '1.11';
+const FASAHA_VERSION = '1.11.1';
 /* ==========================================================================
    أدوات عامة
    ========================================================================== */
@@ -1715,7 +1708,6 @@ const DEFAULT_PREFS = {
   maxRecSec: 120,
   planStart: null,
   weekOverride: null,
-  studentListVisible: true,
   autoLockMin: 30,
   unlockAll: false,
   consentRequired: true,
@@ -4451,7 +4443,6 @@ const KID_LINES = {
   letsGo: 'هَيَّا نَبْدَأْ رِحْلَتَنَا اللُّغَوِيَّةَ!',
   ready: 'هَلْ {أَنْتَ مُسْتَعِدٌّ|أَنْتِ مُسْتَعِدَّةٌ} لِلِاسْتِمَاعِ وَالتَّحَدُّثِ؟',
   pressStart: '{اضْغَطْ|اضْغَطِي} عَلَى زِرِّ «{ابْدَأْ|ابْدَئِي} رِحْلَتِي».',
-  pickName: '{اضْغَطْ|اضْغَطِي} عَلَى اسْمِ{كَ|كِ} وَصُورَتِ{كَ|كِ}.',
   code: '{اضْغَطْ|اضْغَطِي} أَوَّلَ حَرْفٍ مِنِ اسْمِ{كَ|كِ}، ثُمَّ رَقْمَ{كَ|كِ}.',
   wait: '{انْتَظِرْ|انْتَظِرِي} قَلِيلًا ثُمَّ {حَاوِلْ|حَاوِلِي} مَرَّةً أُخْرَى، وَ{يُمْكِنُكَ|يُمْكِنُكِ} أَنْ {تَطْلُبَ|تَطْلُبِي} الْمُسَاعَدَةَ مِنْ مُعَلِّمَتِ{كَ|كِ}.',
   tryAgain: '{حَاوِلْ|حَاوِلِي} مَرَّةً أُخْرَى.',
@@ -4479,7 +4470,7 @@ const KID_LINES = {
   eachTry: 'كُلُّ مُحَاوَلَةٍ تَجْعَلُ{كَ|كِ} أَفْصَحَ!',
 };
 /* من يقول كل عبارة (لاختيار الصوت عند القراءة الآلية) */
-const KID_LINE_ROLES = { hello: 'reem', readyAll: 'hamad', letsGo: 'reem', ready: 'hamad', pressStart: 'hamad', pickName: 'hamad', code: 'reem', wait: 'reem', tryAgain: 'reem', map: 'reem', locked: 'hamad', charsHint: 'hamad', storyDone: 'hamad', understandDone: 'hamad', challengeDone: 'hamad', proudTryHamad: 'hamad', eachTry: 'hamad', createIntro: 'hamad' };
+const KID_LINE_ROLES = { hello: 'reem', readyAll: 'hamad', letsGo: 'reem', ready: 'hamad', pressStart: 'hamad', code: 'reem', wait: 'reem', tryAgain: 'reem', map: 'reem', locked: 'hamad', charsHint: 'hamad', storyDone: 'hamad', understandDone: 'hamad', challengeDone: 'hamad', proudTryHamad: 'hamad', eachTry: 'hamad', createIntro: 'hamad' };
 /* سطر التهنئة المنطوق: اسم الشارة مشكول ومجرور بعد «شارة» */
 const badgeLine = (b, g) => gtext(`مَبْرُوكٌ! {حَصَلْتَ|حَصَلْتِ} عَلَى شَارَةِ «${(g === 'f' ? b.sayF : b.sayM) || badgeName(b, g)}».`, g);
 
@@ -6491,7 +6482,7 @@ function resetViewState() {
   if (V['teacher-lessons']) V['teacher-lessons'].draft = null;
   if (V['student-lesson']) V['student-lesson'].st = null;
   if (V['student-studio']) V['student-studio'].st = null;
-  if (V['student-login']) V['student-login'].state = { sid: null, letter: null, fails: 0, lockUntil: 0, codeOnly: false };
+  if (V['student-login']) V['student-login'].state = { letter: null, fails: 0, lockUntil: 0 };
 }
 async function switchMode(mode) {
   Auth.logout();
@@ -6764,11 +6755,10 @@ App.views['home'] = {
    ========================================================================== */
 App.views['student-login'] = {
   title: 'دخول الطالب', kid: true,
-  state: { sid: null, letter: null, fails: 0, lockUntil: 0, codeOnly: false },
+  state: { letter: null, fails: 0, lockUntil: 0 },
   render() {
     const st = this.state;
     const students = Store.students();
-    const listVisible = Store.prefs.studentListVisible !== false;
     const head = html`<div class="landing-top" style="max-width:1100px;margin:0 auto;padding:18px 16px 0">
       <button class="brand" data-go="home" style="border:0;background:none">${brandLogo()}<div class="brand-sub">بوابة الطالب</div></button>
       <button class="btn ghost" data-go="home">${icon('arrowR')}رجوع</button></div>`;
@@ -6776,27 +6766,17 @@ App.views['student-login'] = {
       return html`<div class="bg-geo" style="min-height:100%">${head}<div class="kid-main"><div class="empty card" style="max-width:640px;margin:30px auto">
         <div style="display:flex;justify-content:center">${charSVG('reem', { expr: 'think', pose: 'think', cls: '', label: 'ريم' })}</div>
         <h2 class="kid-title">لا توجد أسماء بعد</h2>
-        <p class="kid-sub">تضيف المعلمة أسماء الطلاب من بوابة المعلمة، ثم يظهر اسمك هنا.</p>
+        <p class="kid-sub">تضيف المعلمة أسماء الطلاب من بوابة المعلمة، ثم يدخل كل طالب برمزه.</p>
         <button class="btn primary" data-go="teacher-students">${icon('userPlus')}إضافة الطلاب (للمعلمة)</button></div></div></div>`;
     }
-    const s = st.sid ? Store.student(st.sid) : null;
-    const pickSay = gtext(KID_LINES.pickName, classG());
-    if (!s && listVisible && !st.codeOnly) {
-      return html`<div class="bg-geo" style="min-height:100%">${head}<div class="kid-main">
-        <div class="guide" style="max-width:760px;margin:0 auto">${charSVG('hamad', { pose: 'point', expr: 'happy' })}
-          <div class="bubble hamad tail-side"><span class="say">${pickSay}</span>${sayBtn(pickSay, 'hamad')}</div></div>
-        <div class="who-grid">${students.map((x) => html`<button class="who" data-act="pick" data-id="${x.id}">${avatarSVG(x.avatar)}<span>${x.name}</span></button>`)}</div>
-        <div style="text-align:center;margin-top:20px"><button class="btn ghost" data-act="code-only">${icon('key')}الدخول بالرمز فقط</button></div>
-      </div></div>`;
-    }
     const locked = Date.now() < st.lockUntil;
-    const g0 = s ? s.gender : classG();
+    const g0 = classG();
     // الحروف الأولى لأسماء الفصل كما كُتبت، والأرقام من 1 إلى أكبر رقم في الفصل
     const letters = [...new Set(students.map((x) => codeLetter(x.name)))].sort((a, b) => a.localeCompare(b, 'ar'));
     const nums = Array.from({ length: students.reduce((m, x) => Math.max(m, x.num || 0), 0) }, (_, i) => i + 1);
     const prompt = gtext(KID_LINES.code, g0);
     return html`<div class="bg-geo" style="min-height:100%">${head}<div class="kid-main"><div class="code-wrap">
-      ${s ? html`<div style="display:grid;justify-items:center;gap:6px">${avatarSVG(s.avatar)}<h2 class="kid-title">${s.name}</h2></div>` : html`<h2 class="kid-title">رمزي السري</h2>`}
+      <h2 class="kid-title">رمزي السري</h2>
       <div class="bubble reem" style="max-width:520px"><span class="say">${prompt}</span>${sayBtn(prompt, 'reem')}</div>
       <div class="code-slots code-txt" id="slots"><div class="code-slot ${st.letter ? 'filled' : ''}" aria-label="الحرف">${st.letter || ''}</div><span class="code-dash" aria-hidden="true">-</span><div class="code-slot" aria-label="الرقم"></div></div>
       ${locked ? html`<div class="note warn">${icon('lock')}<span class="read">${gtext(KID_LINES.wait, g0)}</span></div>` : ''}
@@ -6805,14 +6785,10 @@ App.views['student-login'] = {
         : html`<div class="code-pad code-pad-txt nums">${nums.map((n) => html`<button class="code-key code-key-txt" data-act="num" data-n="${n}" ${locked ? 'disabled' : ''} aria-label="الرقم ${n}">${n}</button>`)}</div>`}
       <div style="display:flex;gap:10px;flex-wrap:wrap;justify-content:center">
         <button class="btn" data-act="clear">${icon('replay')}${gtext('{امْسَحْ|امْسَحِي}', g0)}</button>
-        <button class="btn ghost" data-act="back-list">${icon('arrowR')}${listVisible ? 'اختيار اسم آخر' : 'رجوع'}</button>
       </div>
     </div></div></div>`;
   },
   actions: {
-    pick(el) { SFX.play('tap'); this.state = { ...this.state, sid: el.dataset.id, letter: null }; App.refresh(); },
-    'code-only'() { this.state = { ...this.state, codeOnly: true, sid: null, letter: null }; App.refresh(); },
-    'back-list'() { this.state = { sid: null, letter: null, fails: this.state.fails, lockUntil: this.state.lockUntil, codeOnly: false }; if (Store.prefs.studentListVisible === false) App.go('home'); else App.refresh(); },
     clear() { this.state.letter = null; App.refresh(); },
     letter(el) {
       const st = this.state; if (Date.now() < st.lockUntil) return;
@@ -6822,11 +6798,11 @@ App.views['student-login'] = {
       const st = this.state; if (Date.now() < st.lockUntil || !st.letter) return;
       SFX.play('tap');
       const code = { letter: st.letter, num: Number(el.dataset.n) };
-      let sid = st.sid;
-      if (!sid) { const m = Store.students().find((x) => { const c = studentCode(x); return c && c.letter === code.letter && c.num === code.num; }); sid = m ? m.id : null; }
+      const m = Store.students().find((x) => { const c = studentCode(x); return c && c.letter === code.letter && c.num === code.num; });
+      const sid = m ? m.id : null;
       if (sid && Auth.loginStudent(sid, code)) {
         SFX.play('correct');
-        this.state = { sid: null, letter: null, fails: 0, lockUntil: 0, codeOnly: false };
+        this.state = { letter: null, fails: 0, lockUntil: 0 };
         await Store.logEvent('login', 'دخول إلى المنصة', sid);
         App.go('student-welcome');
         return;
@@ -6835,7 +6811,7 @@ App.views['student-login'] = {
       SFX.play('retry');
       if (st.fails >= 5) { st.lockUntil = Date.now() + 30000; st.fails = 0; setTimeout(() => App.current === this && App.refresh(), 30500); }
       App.refresh().then(() => { const s = $('#slots'); if (s) s.classList.add('anim-shake'); });
-      TTS.speak(gtext(KID_LINES.tryAgain, st.sid ? Store.student(st.sid).gender : classG()), { role: 'reem' });
+      TTS.speak(gtext(KID_LINES.tryAgain, classG()), { role: 'reem' });
     },
   },
   unmount() {},
@@ -7872,7 +7848,7 @@ App.views['teacher-students'] = {
     return html`
       ${pageHead('إدارة الطلاب', `${studentsCount(Store.students())}. أضيفي الأسماء يدويًا؛ يحصل كل طالب على رمز دخول (أول حرف من اسمه ورقمه) وملف مستقل.`, html`<button class="btn" data-act="cards">${icon('print')}بطاقات الدخول</button><button class="btn primary" data-act="add">${icon('userPlus')}إضافة طالب</button>`)}
       <div class="filters"><div class="field" style="flex:1"><label for="q">بحث عن طالب</label><input id="q" class="input" data-input="search" value="${this.q}" placeholder="اكتبي جزءًا من الاسم"></div>
-        <div class="field"><label for="vis">قائمة الأسماء في دخول الطالب</label><select id="vis" class="select" data-change="vis"><option value="1" ${Store.prefs.studentListVisible !== false ? 'selected' : ''}>تظهر الأسماء والصور</option><option value="0" ${Store.prefs.studentListVisible === false ? 'selected' : ''}>مخفية (الدخول بالرمز فقط)</option></select></div></div>
+</div>
       ${list.length ? html`<div class="table-wrap"><table class="t"><thead><tr><th>الطالب</th><th>المستوى الابتدائي</th><th>المسار</th><th>الاستماع</th><th>التحدث</th><th class="num">النجوم</th><th>الموافقة</th><th>رمز الدخول</th><th></th></tr></thead><tbody>
         ${list.map((s) => { const sm = studentSummary(s.id); const ep = effectivePath(s); return html`<tr>
           <td><button class="stu-row" data-go="teacher-student" data-id="${s.id}" style="border:0;background:none;padding:0">${avatarSVG(s.avatar)}<b>${s.name}</b></button>${s.nonNative ? html` <span class="chip blue">غير ناطق بالعربية</span>` : ''}</td>
@@ -7886,7 +7862,6 @@ App.views['teacher-students'] = {
       </tbody></table></div>` : html`<div class="card"><div class="empty">${icon('users')}<p>${this.q ? 'لا نتائج مطابقة.' : 'لا يوجد طلاب بعد.'}</p>${this.q ? '' : html`<button class="btn primary" data-act="add">${icon('userPlus')}إضافة أول طالب</button>`}</div></div>`}`;
   },
   inputs: { search: debounce(function (el) { this.q = el.value; App.refresh().then(() => { const i = $('#q'); if (i) { i.focus(); i.setSelectionRange(i.value.length, i.value.length); } }); }, 250) },
-  changes: { async vis(el) { await Store.setPrefs({ studentListVisible: el.value === '1' }); toast('حُفظ الإعداد.', 'ok'); } },
   actions: {
     async add() {
       const data = await openModal({ title: 'إضافة طالب جديد', wide: true, body: studentForm(), onMount: bindAvatarPicker,
@@ -9123,7 +9098,7 @@ App.views['teacher-guide'] = {
     return html`<div class="report-tools no-print"><b style="font-size:1.2rem">دليل استخدام مختصر للمعلمة</b><span style="flex:1"></span><button class="btn primary" data-act="print">${icon('print')}طباعة الدليل</button></div>
       <div class="print-root"><div class="report-doc"><div class="report-page">${rpHead('دليل المعلمة المختصر', 'منصة فصاحة: رحلتي مع ريم وحمد')}
         ${sec(1, 'البدء', ['على أجهزة ويندوز: شغّلي المنصة بالنقر على اختصار «فصاحة» في سطح المكتب (يُنشئه ملف Start-Fasaha عند أول تشغيل)، فتُفتح في نافذة مستقلة بمتصفح Edge، وتُحفظ البيانات على الجهاز نفسه.', 'أنشئي حساب المعلمة بكلمة مرور قوية؛ تُحفظ مشفّرة ولا تُرسل إلى أي جهة.', 'من «الطلاب» أضيفي الأسماء يدويًا، واختاري لكل طالب صورة رمزية ومستوى ابتدائيًا. يحصل كل طالب تلقائيًا على رمز دخول: أول حرف من اسمه ثم رقمه، مثل «م - 1». ويمكنك تغيير الرقم من «تعديل».', 'سجّلي موافقة وليّ الأمر لكل طالب، وفعّلي «حفظ التسجيلات» لمن وقّع على الموافقة.', 'اطبعي «بطاقات الدخول» وسلّميها للطلاب.'])}
-        ${sec(2, 'في الحصة', ['يفتح الطالب «بوابة الطالب»، ويضغط اسمه، ثم أول حرف من اسمه، ثم رقمه.', 'تبدأ الرحلة من محطة الاستماع: التعرف على الشخصيات بالضغط على الأرقام، ثم الاستماع إلى القصة بصورها وكلماتها المتزامنة.', 'تُفتح المحطات بالتتابع: الفهم ← التحدث ← التحدي ← الإبداع والتعبير. ويمكنك فتحها جميعًا لطالب من «تعديل» في صفحة الطلاب، أو لكل الطلاب من «الدروس والمحتوى».', 'في «استوديو فصاحة» يسجّل الطالب إجابته، ويستمع إليها، ويعيد التسجيل، ثم يحفظ ويرسل إليك.'])}
+        ${sec(2, 'في الحصة', ['يفتح الطالب «بوابة الطالب»، ويضغط أول حرف من اسمه، ثم رقمه. ولا تظهر أسماء الطلاب في شاشة الدخول.', 'تبدأ الرحلة من محطة الاستماع: التعرف على الشخصيات بالضغط على الأرقام، ثم الاستماع إلى القصة بصورها وكلماتها المتزامنة.', 'تُفتح المحطات بالتتابع: الفهم ← التحدث ← التحدي ← الإبداع والتعبير. ويمكنك فتحها جميعًا لطالب من «تعديل» في صفحة الطلاب، أو لكل الطلاب من «الدروس والمحتوى».', 'في «استوديو فصاحة» يسجّل الطالب إجابته، ويستمع إليها، ويعيد التسجيل، ثم يحفظ ويرسل إليك.'])}
         ${sec(3, 'سلّم التقدير: بطاقتا الملاحظة', ['تعتمد المنصة بطاقتي الملاحظة في مهارتي الاستماع والتحدث: خمسة مؤشرات لكل مهارة، ولكل مؤشر ثلاثة مستويات: <b>جيد (3)</b>، و<b>متوسط (2)</b>، و<b>يحتاج إلى دعم (1)</b>.', '<b>الاستماع</b>: ذكر أسماء الشخصيات، وذكر أسماء الأماكن، وتحديد عبارات الزمان كما في حصر الاستجابات المتوقعة لكل نص («جيد» لمن يذكرها جميعًا، و«متوسط» لمن ينسى واحدًا فقط، و«يحتاج إلى دعم» لمن ينسى اثنين أو أكثر رغم المساعدة)، والإجابة عن الأسئلة المباشرة المحددة لكل نص على مقياس خمسة أسئلة (4–5 جيد، 3 متوسط، سؤالان فأقل يحتاج إلى دعم)، واختيار المعنى العام (دون مساعدة جيد، وبعد إعادة التوجيه متوسط، وغير الصحيح بعد إعادة التوجيه يحتاج إلى دعم).', 'يُحسب مستوى الاستماع في كل درس آليًا من <b>المحاولة الأولى</b> في أنشطة الفهم والتحدي المرتبطة بالمؤشرات، ويُخصم الاختيار الخاطئ في أنشطة «اختيار كل الإجابات»، وتُراعى المحاولة بعد التلميح في التمييز بين «متوسط» و«يحتاج إلى دعم». الأنشطة غير المرتبطة بمؤشر تبقى للتدريب ولا تدخل في البطاقة. من ملف الطالب ← «نتائج الدروس» عدّلي أي مؤشر بملاحظتك الصفية ثم «اعتماد البطاقة».', '<b>التحدث</b>: التحدث بالفصحى بجمل خبرية، ووصف مظهر الشخصيات، والتعبير عن المشاعر إزاء الشخصيات، وإعادة سرد أحداث متتابعة، وتقديم مقترح أو رأي متعلق بأحداث النص. لكل مهمة مؤشراتها المستهدفة، ويُلاحظ مؤشر الفصحى في كل مهمة تتطلب جملًا. ولكل نص <b>بطاقة تحدث</b> في ملف الطالب ← «نتائج الدروس»: تقترح المنصة مستوى كل مؤشر من التسجيلات المعتمدة في ذلك النص، وتحددين أنتِ الدرجة ثم «اعتماد البطاقة». ومن هناك تطبعين بطاقة الملاحظة للنص بشكل الاستمارة المعتمدة.', 'المستوى العام: متوسط المؤشرات 2.5 فأعلى «جيد»، ومن 1.5 إلى أقل من 2.5 «متوسط»، وأقل من 1.5 «يحتاج إلى دعم». ومجموع البطاقة الكاملة من 15.'])}
         ${sec(4, 'مراجعة التسجيلات واعتماد التقييم', ['من «السجل الصوتي» افتحي أي تسجيل جديد، واستمعي إليه.', 'اكتبي ما قاله الطالب (أو صحّحي التفريغ الآلي) ثم «تحليل النص»؛ فتقترح المنصة مستوى للمؤشرات المستهدفة مع أدلتها (الجمل والعامية، والصفات، وكلمات الشعور والسبب، وترتيب الأحداث، وصيغ الرأي).', 'الخلايا المنقطة الذهبية مقترحات فقط. قدّري كل مؤشر مستهدف بنفسك، ويمكنك إضافة مؤشر آخر من البطاقة، ثم «اعتماد التقييم».', 'خريطة الطلاقة وزمن الكلام والتوقفات <b>أدلة صوتية داعمة</b> لا تدخل في سلّم التقدير.', 'لا تدخل في المتوسطات والتقارير إلا التقييمات التي اعتمدتِها. والتقييمات القديمة المعتمدة بسلّم الدرجات السابق (من 20) محفوظة كما هي وتظهر بعلامة «السلم السابق»، ويمكنك إعادة تقديرها بالبطاقة الحالية.'])}
         ${sec(5, 'فهم المؤشرات الصوتية الداعمة', ['<b>نسبة الاسترسال</b>: زمن الكلام الفعلي مقسومًا على زمن الحديث من أول كلمة إلى آخر كلمة.', '<b>التوقف الطبيعي</b>: أقل من ثانيتين افتراضيًا، وهو طبيعي لتفكير طفل في الصف الأول.', '<b>التوقف الطويل والطويل جدًا</b>: مؤشرات تستحق الاستماع، لا أحكام. يمكن تعديل الحدود من الإعدادات.', '<b>التكرار المتتالي</b> يظهر ملاحظةً صوتية فقط، والمنصة لا تشخّص التلعثم أو اضطرابات النطق.'])}
