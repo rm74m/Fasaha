@@ -1169,6 +1169,8 @@ img.falcon { display: block; width: 120px; height: auto; aspect-ratio: 1; object
 .obs-print th, .obs-print td { border: 1px solid var(--line-2); vertical-align: top; font-size: .9rem; line-height: 1.6; }
 .obs-print th { background: var(--violet-50); text-align: center; }
 .obs-print.grid td { height: 30px; min-width: 64px; }
+.obs-form td.mark { text-align: center; vertical-align: middle; font-size: 1.25rem; font-weight: 800; color: var(--violet-800); }
+.obs-note { color: var(--violet-700); font-weight: 600; margin: 6px 0 10px; line-height: 1.7; }
 .obs-print.grid td:first-child { min-width: 150px; }
 .qa-table td { vertical-align: top; }
 .qa-table .read { font-size: 1.02rem; line-height: 1.9; }
@@ -1216,7 +1218,7 @@ const ICONS = {"home":"<path d=\"M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8\"/><
 
 /* ===== 01-utils.js ===== */
 /** رقم إصدار المنصة: يظهر في تذييل الصفحة الرئيسية وفي أدوات الاختبار */
-const FASAHA_VERSION = '1.9.1';
+const FASAHA_VERSION = '1.10';
 /* ==========================================================================
    أدوات عامة
    ========================================================================== */
@@ -2023,6 +2025,13 @@ const Store = {
     await this.saveProgress(p);
     return p.listen;
   },
+  /** مستويات بطاقة التحدث في نص: تقدير المعلمة واعتمادها (درجة واحدة لكل مؤشر كما في الاستمارة) */
+  async setSpeak(sid, lid, patch) {
+    const p = this.progress(sid, lid);
+    p.speak = Object.assign({ final: {} }, p.speak || {}, patch);
+    await this.saveProgress(p);
+    return p.speak;
+  },
   totalStars(sid) { return sum(this.data.progress.filter((p) => p.studentId === sid).map((p) => p.stars || 0)); },
 
   /* نتائج الأنشطة (كل محاولة) */
@@ -2125,11 +2134,17 @@ const levelFromAvg = (a) => (a == null || Number.isNaN(a) ? null : a >= 2.5 ? 3 
 /** درجة معتمدة بالسلم السابق (من 20) ← المستوى المقابل في السلم الحالي */
 const legacyLevel = (t) => (t == null ? null : t >= 13 ? 3 : t >= 9 ? 2 : 1);
 
-/** قاعدة العدّ (الشخصيات، الأماكن، عبارات الزمان): «جيد» للجميع، و«متوسط» لواحد أو اثنين إذا كان العدد 5 فأقل، أو 3 إذا زاد على 5 */
-function levelFromCount(hits, total) {
+/** قاعدة العدّ وفق بطاقة الملاحظة المعتمدة (الشخصيات، الأماكن، عبارات الزمان):
+    «جيد» لمن تذكرها جميعًا، و«متوسط» لمن تنسى واحدًا فقط، و«يحتاج إلى دعم» لمن تنسى اثنين أو أكثر رغم المساعدة.
+    hits: الصحيح من المحاولة الأولى، وhelped: الصحيح بعد المساعدة (التلميح وإعادة المحاولة في النشاط نفسه).
+    من لم تذكر شيئًا تُعدّ ناسيةً للجميع؛ فإن ذكرت بعد المساعدة الجميعَ إلا واحدًا على الأكثر فمستواها «متوسط». */
+function levelFromCount(hits, total, helped) {
   if (!total) return null;
-  if (hits >= total) return 3;
-  return hits >= (total <= 5 ? 1 : 3) ? 2 : 1;
+  const miss = total - hits;
+  if (miss <= 0) return 3;
+  if (miss === 1 && hits >= 1) return 2;
+  if (helped != null && helped >= 1 && total - helped <= 1) return 2;
+  return 1;
 }
 /** الأسئلة المباشرة تُقاس على خمسة أسئلة: 4–5 جيد، 3 متوسط، سؤالان فأقل يحتاج إلى دعم */
 function levelFromQuestions(k, n) {
@@ -2160,22 +2175,27 @@ function lessonListening(sid, lid, opts = {}) {
   const runs = firstRuns(sid, lid, opts.week);
   const ind = {};
   for (const item of OBS_SCALE.listening.items) {
-    const acts = L.activities.filter((a) => indicatorOf(a) === item.id);
+    // also: نشاط يُحتسب في مؤشر ثانٍ كما في حصر الاستجابات (مثل «متى عاد...؟» زمانًا وسؤالًا مباشرًا)
+    const acts = L.activities.filter((a) => indicatorOf(a) === item.id || a.also === item.id);
     const r = { id: item.id, items: acts.length, answered: 0, level: null, complete: false };
     if (acts.length) {
       if (item.rule === 'count') {
-        let hits = 0, total = 0, raw = 0, misses = 0;
+        let hits = 0, total = 0, raw = 0, misses = 0, helped = 0, retried = false;
+        // الاختيار الخاطئ يُخصم من الصحيح حتى لا يُحتسب اختيار كل البطاقات معرفةً بالشخصيات أو الأماكن
+        const eff = (a, x, tot) => (a.type === 'multi' && x.total != null ? Math.min(tot, Math.max(0, (x.hits || 0) - (x.misses || 0))) : x.correct ? tot : 0);
         for (const a of acts) {
           const tot = activityTotal(a), run = runs[a.id];
           total += tot;
           if (!run) continue;
           r.answered++;
-          const f = run[0];
-          if (a.type === 'multi' && f.total != null) { raw += f.hits || 0; misses += f.misses || 0; hits += Math.min(tot, Math.max(0, (f.hits || 0) - (f.misses || 0))); }
-          else { const v = f.correct ? tot : 0; raw += v; hits += v; }
+          const f = run[0], first = eff(a, f, tot);
+          raw += a.type === 'multi' && f.total != null ? f.hits || 0 : first; misses += f.misses || 0; hits += first;
+          // بعد المساعدة: آخر محاولة في الجولة نفسها (الاختيارات الصحيحة تُثبَّت، فهي تراكمية)
+          const later = run.length > 1 ? eff(a, run[run.length - 1], tot) : first;
+          if (run.length > 1) retried = true;
+          helped += Math.max(first, later);
         }
-        // الاختيار الخاطئ يُخصم من الصحيح حتى لا يُحتسب اختيار كل البطاقات معرفةً بالشخصيات أو الأماكن
-        Object.assign(r, { hits, total, raw, misses, level: r.answered ? levelFromCount(hits, total) : null });
+        Object.assign(r, { hits, total, raw, misses, helped, retried, level: r.answered ? levelFromCount(hits, total, helped) : null });
       } else if (item.rule === 'questions') {
         let k = 0;
         for (const a of acts) { const run = runs[a.id]; if (!run) continue; r.answered++; if (run[0].correct) k++; }
@@ -2211,7 +2231,7 @@ function lessonListening(sid, lid, opts = {}) {
 function listenEvidence(r) {
   if (!r || !r.items) return 'لا توجد أنشطة مرتبطة بهذا المؤشر في الدرس.';
   if (!r.answered) return 'لم يُجب عن أنشطة هذا المؤشر بعد.';
-  if (r.total != null) return `الصحيح من المحاولة الأولى: ${r.raw} من ${r.total}${r.misses ? `، مع ${r.misses === 1 ? 'اختيار خاطئ واحد يُخصم' : r.misses === 2 ? 'اختيارين خاطئين يُخصمان' : `${r.misses} اختيارات خاطئة تُخصم`} (المحتسب ${r.hits})` : ''}${r.complete ? '' : ' (لم تكتمل الأنشطة)'}.`;
+  if (r.total != null) return `الصحيح من المحاولة الأولى: ${r.raw} من ${r.total}${r.misses ? `، مع ${r.misses === 1 ? 'اختيار خاطئ واحد يُخصم' : r.misses === 2 ? 'اختيارين خاطئين يُخصمان' : `${r.misses} اختيارات خاطئة تُخصم`} (المحتسب ${r.hits})` : ''}${r.retried && r.helped > r.hits ? `، وبعد المساعدة: ${r.helped} من ${r.total}` : ''}${r.complete ? '' : ' (لم تكتمل الأنشطة)'}.`;
   if (r.n != null) return `إجابات صحيحة من المحاولة الأولى: ${r.k} من ${r.n}${r.n === 5 ? '' : r.complete ? ' (تُحوَّل إلى مقياس الأسئلة الخمسة)' : ' (لم تكتمل الأسئلة)'}.`;
   return r.support === 'none' ? 'الإجابة الصحيحة من الاختيار الأول دون مساعدة.' : r.support === 'hint' ? 'الإجابة الصحيحة بعد إعادة المحاولة والتلميح.' : 'لم تُختر الإجابة الصحيحة رغم المساعدة.';
 }
@@ -2269,6 +2289,29 @@ function listeningStats(sid, filter = {}) {
   return { n, ok, acc: n ? ok / n : null, bySkill, attempts: rows.length, ind, per, level, source, avg: per.length ? round1(avg(per.map((x) => avg(Object.values(x.levels).filter((v) => v != null))))) : null };
 }
 
+/** بطاقة ملاحظة التحدث لطالب في نص: مستوى مقترح لكل مؤشر من التسجيلات المعتمدة في الدرس،
+    وتقدير المعلمة (درجة واحدة لكل مؤشر كما في الاستمارة) واعتمادها */
+function lessonSpeaking(sid, lid) {
+  const recs = Store.recordings(sid).filter((r) => r.lessonId === lid);
+  const cur = recs.filter((r) => recLevel(r) != null && rubricIsCurrent(r.rubric));
+  const ind = {};
+  for (const id of SPEAK_IND) {
+    const v = cur.map((r) => r.rubric.final && r.rubric.final[id]).filter((x) => x != null);
+    ind[id] = { id, n: v.length, avg: v.length ? avg(v) : null, level: v.length ? levelFromAvg(avg(v)) : null };
+  }
+  const pr = Store.data.progress.find((x) => x.id === `${sid}:${lid}`);
+  const spk = (pr && pr.speak) || null;
+  const final = (spk && spk.final) || {};
+  const levels = {};
+  for (const id of SPEAK_IND) levels[id] = final[id] != null ? final[id] : ind[id].level;
+  const vals = Object.values(levels).filter((v) => v != null);
+  return {
+    lessonId: lid, ind, final, levels, measured: vals.length, partial: vals.length < SPEAK_IND.length,
+    level: vals.length ? levelFromAvg(avg(vals)) : null, approved: !!(spk && spk.approvedAt), approvedAt: spk ? spk.approvedAt : null,
+    recs: recs.length, approvedRecs: cur.length, hasData: recs.length > 0 || Object.keys(final).length > 0,
+  };
+}
+
 function speakingStats(sid, filter = {}) {
   const recs = Store.recordings(sid).filter((r) => (!filter.lessonId || r.lessonId === filter.lessonId) && (!filter.week || r.week === filter.week));
   const approved = recs.filter((r) => recLevel(r) != null).sort(by('createdAt', 1));
@@ -2276,8 +2319,17 @@ function speakingStats(sid, filter = {}) {
   const avgLv = last.length ? avg(last.map(recLevel)) : null;
   const cur = approved.filter((r) => rubricIsCurrent(r.rubric));
   const ind = {};
-  for (const id of SPEAK_IND) { const v = cur.map((r) => r.rubric.final && r.rubric.final[id]).filter((x) => x != null); ind[id] = v.length ? avg(v) : null; }
+  // تقدير المعلمة في بطاقة التحدث لنصٍّ يحلّ محل تسجيلات ذلك النص في المؤشر نفسه (ولا يدخل في تصفية الأسابيع)
+  const finals = {};
+  if (!filter.week) for (const p of Store.data.progress) if (p.studentId === sid && p.speak && p.speak.final && (!filter.lessonId || p.lessonId === filter.lessonId)) finals[p.lessonId] = p.speak.final;
+  for (const id of SPEAK_IND) {
+    const v = [];
+    for (const r of cur) { const f = finals[r.lessonId]; if (f && f[id] != null) continue; const x = r.rubric.final && r.rubric.final[id]; if (x != null) v.push(x); }
+    for (const lid of Object.keys(finals)) if (finals[lid][id] != null) v.push(finals[lid][id]);
+    ind[id] = v.length ? avg(v) : null;
+  }
   let level = levelFromAvg(avgLv), source = approved.length ? 'recordings' : null;
+  if (!level) { const all = Object.values(finals).flatMap((f) => Object.values(f).filter((v) => v != null)); if (all.length) { level = levelFromAvg(avg(all)); source = 'cards'; } }
   if (!level && !filter.week && !filter.lessonId) { const o = latestObs(sid, 'speaking'); if (o) { level = obsLevel(o); source = 'observation'; } }
   return {
     count: recs.length, submitted: recs.filter((r) => r.status !== 'saved').length,
@@ -2995,7 +3047,7 @@ const RABBIT_LESSON = {
    وخُتم النص بابتسامة ريم: «سأنتظرك يا أبي». صور المشاهد من الرسوم المرفقة بالدرس.
    ========================================================================== */
 const WATAN_LESSON = {
-  id: 'watan', version: 3, forceFrom: 3, builtin: true, published: true, order: 0,
+  id: 'watan', version: 4, forceFrom: 4, builtin: true, published: true, order: 0,
   title: 'الاستماع والتحدث: في حب الوطن',
   short: 'في حب الوطن',
   source: 'الوحدة الأولى: وطني — النص الأول',
@@ -3003,9 +3055,9 @@ const WATAN_LESSON = {
   skills: ['الاستماع', 'الفهم', 'التحدث'],
   outcomes: [
     'يتعرّف شخصيات النص المسموع ويسمّيها: حمد، وريم، والأم دانة، والأب.',
-    'يذكر الأماكن الواردة في النص، ويحدّد العبارات الدالة على الزمان.',
-    'يجيب عن الأسئلة المباشرة: إلى أين؟ متى؟ لماذا؟ ماذا يعمل؟ كم؟',
-    'يختار المعنى العام للنص: حب الوطن والعمل لخدمته.',
+    'يذكر الأماكن الواردة في النص (المطار، ومملكة البحرين، وقطر)، ويحدّد العبارات الدالة على الزمان (في الصباح الباكر، شهرين فقط).',
+    'يجيب عن الأسئلة المباشرة: من ذهب مع حمد إلى المطار؟ ما عمل والده؟ إلى أين سيسافر؟ لماذا سيسافر؟',
+    'يختار المعنى العام للنص: حب الوطن وخدمته من خلال اكتساب الخبرات.',
     'يصف مظهر الشخصيات، ويعبّر عن مشاعره نحوها بجمل خبرية بالفصحى.',
     'يعيد سرد أحداث النص بالترتيب، ويقدّم رأيًا أو مقترحًا مرتبطًا بها.',
   ],
@@ -3033,10 +3085,10 @@ const WATAN_LESSON = {
   ],
   /* أحداث النص لفحص ترتيب السرد (كلمات دالة بعد التطبيع) */
   events: [
-    { id: 'e1', label: 'الذهاب إلى المطار في الصباح الباكر لتوديع الأب', keys: ['مطار', 'تودع', 'يودع', 'ودع', 'توديع', 'ودعت', 'الصباح'] },
-    { id: 'e2', label: 'الأب مهندس سيسافر إلى البحرين ليتعلم خبرات تنفع قطر', keys: ['مهندس', 'سيسافر', 'يسافر', 'سافر', 'بحرين', 'يتعلم', 'ليتعلم', 'خبرات'] },
-    { id: 'e3', label: 'بكاء ريم لأنها ستفتقد والدها', keys: ['بكت', 'بكي', 'تبكي', 'بكاء', 'تفتقد', 'ستفتقد', 'حزينه'] },
-    { id: 'e4', label: 'طمأنة الأم: سيغيب شهرين ثم يعود، وابتسامة ريم', keys: ['تحزنوا', 'شهرين', 'يعود', 'سيغيب', 'صغاري', 'ابتسمت', 'سانتظرك', 'انتظرك'] },
+    { id: 'e1', label: 'الذهاب إلى المطار في الصباح الباكر لتوديع الأب', keys: ['مطار', 'تودع', 'يودع', 'ودع', 'توديع', 'ودعت', 'وداع', 'الصباح'] },
+    { id: 'e2', label: 'بكاء ريم لأنها ستفتقد والدها', keys: ['بكت', 'بكي', 'تبكي', 'بكاء', 'تفتقد', 'ستفتقد', 'ستفتقده', 'حزينه'] },
+    { id: 'e3', label: 'طمأنة الأم: سيغيب الأب شهرين فقط ثم يعود', keys: ['تحزنوا', 'طمانت', 'طمانتها', 'طمانهم', 'طمانه', 'شهرين', 'سيغيب', 'يغيب', 'يعود', 'صغاري'] },
+    { id: 'e4', label: 'قول ريم: سأنتظرك يا أبي', keys: ['سانتظرك', 'انتظرك', 'ستنتظره', 'تنتظره', 'انتظره', 'ستنتظر', 'ابتسمت'] },
   ],
   activities: [
     // محطة الفهم — الأنشطة ذات المؤشر (indicator) تُحتسب في بطاقة ملاحظة الاستماع
@@ -3044,15 +3096,19 @@ const WATAN_LESSON = {
       prompt: 'مَنْ شَخْصِيَّاتُ النَّصِّ؟ {اخْتَرْ|اخْتَارِي} كُلَّ شَخْصِيَّةٍ {سَمِعْتَ|سَمِعْتِ} عَنْهَا.',
       answer: 'شَخْصِيَّاتُ النَّصِّ: حَمَدٌ، وَرِيمُ، وَالْأُمُّ دَانَةُ، وَالْأَبُ.',
       options: [{ img: 'book:wc_hamad', t: 'حَمَدٌ', ok: true }, { img: 'book:wc_reem', t: 'رِيمُ', ok: true }, { img: 'book:wc_dana', t: 'الْأُمُّ دَانَةُ', ok: true }, { img: 'book:wc_father', t: 'الْأَبُ', ok: true }, { img: 'book:c_arnoub', t: 'أَرْنُوبٌ' }, { img: 'book:c_grandpa_tight', t: 'الْجَدُّ' }] },
-    { id: 'w2', station: 'understand', speaker: 'hamad', type: 'choose', skill: 'place', indicator: 'direct', hintScene: 0,
+    { id: 'w11', station: 'understand', speaker: 'hamad', type: 'choose', skill: 'details', indicator: 'direct', hintScene: 0, textOnly: true,
+      prompt: 'مَنْ ذَهَبَ مَعَ حَمَدٍ إِلَى الْمَطَارِ؟',
+      answer: 'ذَهَبَ حَمَدٌ مَعَ أُسْرَتِهِ إِلَى الْمَطَارِ لِيُوَدِّعَ أَبَاهُ.',
+      options: [{ t: 'أُسْرَتُهُ', ok: true }, { t: 'أَصْدِقَاؤُهُ' }, { t: 'جِيرَانُهُ' }] },
+    { id: 'w2', station: 'understand', speaker: 'hamad', type: 'choose', skill: 'place', indicator: null, hintScene: 0,
       prompt: 'إِلَى أَيْنَ ذَهَبَ حَمَدٌ مَعَ أُسْرَتِهِ؟',
       answer: 'ذَهَبَ حَمَدٌ مَعَ أُسْرَتِهِ إِلَى الْمَطَارِ لِيُوَدِّعَ أَبَاهُ.',
       options: [{ art: 'airport', t: 'إِلَى الْمَطَارِ', ok: true }, { art: 'school', t: 'إِلَى الْمَدْرَسَةِ' }, { art: 'souq', t: 'إِلَى السُّوقِ' }, { art: 'sea', t: 'إِلَى الْبَحْرِ' }] },
-    { id: 'w10', station: 'understand', speaker: 'reem', type: 'choose', skill: 'time', indicator: 'time', hintScene: 0,
+    { id: 'w10', station: 'understand', speaker: 'reem', type: 'choose', skill: 'time', indicator: null, hintScene: 0,
       prompt: 'مَتَى ذَهَبَ حَمَدٌ لِيُوَدِّعَ أَبَاهُ؟',
       answer: 'ذَهَبَ حَمَدٌ لِيُوَدِّعَ أَبَاهُ فِي الصَّبَاحِ الْبَاكِرِ.',
       options: [{ art: 'morning', t: 'فِي الصَّبَاحِ الْبَاكِرِ', ok: true }, { art: 'noon', t: 'عِنْدَ الظُّهْرِ' }, { art: 'night', t: 'فِي اللَّيْلِ' }] },
-    { id: 'w3', station: 'understand', speaker: 'reem', type: 'choose', skill: 'events', indicator: 'direct', hintScene: 2, textOnly: true,
+    { id: 'w3', station: 'understand', speaker: 'reem', type: 'choose', skill: 'events', indicator: null, hintScene: 2, textOnly: true,
       prompt: 'لِمَاذَا بَكَتْ رِيمُ؟',
       answer: 'بَكَتْ رِيمُ؛ لِأَنَّهَا سَتَفْتَقِدُ وَالِدَهَا كَثِيرًا.',
       options: [{ t: 'لِأَنَّهَا سَتَفْتَقِدُ وَالِدَهَا كَثِيرًا.', ok: true }, { t: 'لِأَنَّهَا لَا تُحِبُّ الْمَطَارَ.' }, { t: 'لِأَنَّهَا تُرِيدُ لُعْبَةً جَدِيدَةً.' }] },
@@ -3060,7 +3116,7 @@ const WATAN_LESSON = {
       prompt: 'مَاذَا يَعْمَلُ وَالِدُ حَمَدٍ؟',
       answer: 'يَعْمَلُ وَالِدُ حَمَدٍ مُهَنْدِسًا.',
       options: [{ art: 'engineer', t: 'يَعْمَلُ مُهَنْدِسًا', ok: true }, { art: 'doctor', t: 'يَعْمَلُ طَبِيبًا' }, { art: 'teacher', t: 'يَعْمَلُ مُعَلِّمًا' }, { art: 'pilot', t: 'يَعْمَلُ طَيَّارًا' }] },
-    { id: 'w5', station: 'understand', speaker: 'reem', type: 'choose', skill: 'place', indicator: null, hintScene: 1,
+    { id: 'w5', station: 'understand', speaker: 'reem', type: 'choose', skill: 'place', indicator: 'direct', hintScene: 1,
       prompt: 'إِلَى أَيْنَ سَيُسَافِرُ الْأَبُ؟',
       answer: 'سَيُسَافِرُ الْأَبُ إِلَى مَمْلَكَةِ الْبَحْرَيْنِ.',
       options: [{ art: 'flag_bh', t: 'إِلَى مَمْلَكَةِ الْبَحْرَيْنِ', ok: true }, { art: 'sea', t: 'إِلَى الْبَحْرِ' }, { art: 'souq', t: 'إِلَى السُّوقِ' }] },
@@ -3068,7 +3124,7 @@ const WATAN_LESSON = {
       prompt: 'لِمَاذَا سَيُسَافِرُ الْأَبُ؟',
       answer: 'سَيُسَافِرُ لِيَتَعَلَّمَ خِبْرَاتٍ جَدِيدَةً تَنْفَعُ وَطَنَهُ قَطَرَ.',
       options: [{ t: 'لِيَتَعَلَّمَ خِبْرَاتٍ جَدِيدَةً تَنْفَعُ وَطَنَهُ قَطَرَ.', ok: true }, { t: 'لِيَلْعَبَ وَيَسْتَمْتِعَ بِالْإِجَازَةِ.' }, { t: 'لِيَشْتَرِيَ هَدَايَا لِلْأَطْفَالِ.' }] },
-    { id: 'w7', station: 'understand', speaker: 'reem', type: 'choose', skill: 'time', indicator: 'direct', hintScene: 3,
+    { id: 'w7', station: 'understand', speaker: 'reem', type: 'choose', skill: 'time', indicator: null, hintScene: 3,
       prompt: 'كَمْ شَهْرًا سَيَغِيبُ الْأَبُ؟',
       answer: 'سَيَغِيبُ الْأَبُ شَهْرَيْنِ فَقَطْ.',
       options: [{ art: 'cal:2', t: 'شَهْرَيْنِ', ok: true }, { art: 'cal:1', t: 'شَهْرًا وَاحِدًا' }, { art: 'cal:3', t: 'ثَلَاثَةَ أَشْهُرٍ' }] },
@@ -3078,8 +3134,8 @@ const WATAN_LESSON = {
       options: [{ art: 'airport', t: 'الْمَطَارُ', ok: true }, { art: 'flag_bh', t: 'مَمْلَكَةُ الْبَحْرَيْنِ', ok: true }, { art: 'flag_qa', t: 'قَطَرُ', ok: true }, { art: 'school', t: 'الْمَدْرَسَةُ' }, { art: 'souq', t: 'السُّوقُ' }, { art: 'garden', t: 'الْحَدِيقَةُ' }] },
     { id: 'w9', station: 'understand', speaker: 'reem', type: 'choose', skill: 'meaning', indicator: 'meaning', hintScene: [1, 3], textOnly: true,
       prompt: 'مَا الْمَعْنَى الْعَامُّ لِلنَّصِّ؟',
-      answer: 'الْمَعْنَى الْعَامُّ: الْأَبُ يُحِبُّ وَطَنَهُ قَطَرَ، وَسَيُسَافِرُ لِيَتَعَلَّمَ مَا يَنْفَعُهُ.',
-      options: [{ t: 'الْأَبُ يُحِبُّ وَطَنَهُ قَطَرَ، وَسَيُسَافِرُ لِيَتَعَلَّمَ مَا يَنْفَعُهُ.', ok: true }, { t: 'سَيُسَافِرُ الْأَبُ فِي رِحْلَةٍ لِلَّعِبِ وَالتَّسْلِيَةِ.' }, { t: 'سَتُسَافِرُ الْأُسْرَةُ كُلُّهَا مَعَ الْأَبِ إِلَى الْبَحْرَيْنِ.' }] },
+      answer: 'الْمَعْنَى الْعَامُّ: حُبُّ الْوَطَنِ وَخِدْمَتُهُ مِنْ خِلَالِ اكْتِسَابِ الْخِبْرَاتِ.',
+      options: [{ t: 'حُبُّ الْوَطَنِ وَخِدْمَتُهُ مِنْ خِلَالِ اكْتِسَابِ الْخِبْرَاتِ.', ok: true }, { t: 'السَّفَرُ فِي رِحْلَةٍ لِلَّعِبِ وَالتَّسْلِيَةِ.' }, { t: 'انْتِقَالُ الْأُسْرَةِ كُلِّهَا إِلَى الْبَحْرَيْنِ.' }] },
     // محطة التحدي
     { id: 'x1', station: 'challenge', speaker: 'reem', type: 'order', skill: 'sequence', indicator: null,
       prompt: '{رَتِّبِ|رَتِّبِي} الصُّوَرَ بِحَسَبِ أَحْدَاثِ النَّصِّ: {اضْغَطْ|اضْغَطِي} عَلَى الصُّوَرِ بِالتَّرْتِيبِ.',
@@ -3091,8 +3147,8 @@ const WATAN_LESSON = {
       options: [{ img: 'book:wc_dana', t: 'الْأُمُّ دَانَةُ', ok: true }, { img: 'book:wc_father', t: 'الْأَبُ' }, { img: 'book:wc_hamad', t: 'حَمَدٌ' }] },
     { id: 'x3', station: 'challenge', speaker: 'reem', type: 'multi', skill: 'time', indicator: 'time', hintScene: [0, 3], textOnly: true,
       prompt: '{اخْتَرِ|اخْتَارِي} الْعِبَارَاتِ الَّتِي تَدُلُّ عَلَى الزَّمَانِ فِي النَّصِّ.',
-      answer: 'عِبَارَاتُ الزَّمَانِ: فِي الصَّبَاحِ الْبَاكِرِ، شَهْرَيْنِ فَقَطْ، ثُمَّ.',
-      options: [{ t: 'فِي الصَّبَاحِ الْبَاكِرِ', ok: true }, { t: 'شَهْرَيْنِ فَقَطْ', ok: true }, { t: 'ثُمَّ', ok: true }, { t: 'إِلَى الْمَطَارِ' }, { t: 'بِابْتِسَامَةٍ' }, { t: 'مُهَنْدِسًا' }] },
+      answer: 'عِبَارَتَا الزَّمَانِ: فِي الصَّبَاحِ الْبَاكِرِ، وَشَهْرَيْنِ فَقَطْ.',
+      options: [{ t: 'فِي الصَّبَاحِ الْبَاكِرِ', ok: true }, { t: 'شَهْرَيْنِ فَقَطْ', ok: true }, { t: 'إِلَى الْمَطَارِ' }, { t: 'بِابْتِسَامَةٍ' }, { t: 'مُهَنْدِسًا' }] },
     { id: 'x4', station: 'challenge', speaker: 'hamad', type: 'tapseq', skill: 'instructions', indicator: null,
       prompt: '{اسْتَمِعْ|اسْتَمِعِي} وَ{نَفِّذْ|نَفِّذِي}: {اضْغَطْ|اضْغَطِي} عَلَى عَلَمِ قَطَرَ، ثُمَّ عَلَى الطَّائِرَةِ.',
       options: [{ art: 'flag_bh' }, { art: 'plane' }, { art: 'school' }, { art: 'flag_qa' }, { art: 'house' }, { art: 'backpack' }], seq: ['flag_qa', 'plane'] },
@@ -3197,7 +3253,7 @@ const WATAN_LESSON = {
    (وزّع، ثم ساعد، ثم رتّب)، والثناء موجّه إلى راشد: «وقالت له معلمته: أحسنت يا راشد!».
    ========================================================================== */
 const RASHID_LESSON = {
-  id: 'rashid', version: 3, forceFrom: 3, builtin: true, published: true, order: 2,
+  id: 'rashid', version: 4, forceFrom: 4, builtin: true, published: true, order: 2,
   title: 'الاستماع والتحدث: راشد.. المعلم الصغير',
   short: 'راشد.. المعلم الصغير',
   source: 'الوحدة الثانية: عالمي الصغير — النص الأول',
@@ -3205,9 +3261,9 @@ const RASHID_LESSON = {
   skills: ['الاستماع', 'الفهم', 'التحدث'],
   outcomes: [
     'يتعرّف شخصيات النص المسموع ويسمّيها: المعلمة مها، وراشد، وجاسم.',
-    'يحدد مكان الأحداث، والعبارات الدالة على الزمان في النص.',
-    'يجيب عن الأسئلة المباشرة، ويميّز الجملة الصحيحة من الخطأ.',
-    'يختار المعنى العام للنص: مساعدة الآخرين وأهمية التعاون.',
+    'يذكر الأماكن الواردة في النص (الصف، والرف)، ويحدّد العبارة الدالة على الزمان (في صباح جميل).',
+    'يجيب عن الأسئلة المباشرة: من اختارته المعلمة ليكون المعلم الصغير؟ من الصديق الذي ساعده راشد؟ ماذا فعل راشد؟',
+    'يختار المعنى العام للنص: التعاون ومساعدة الآخرين وتحمّل المسؤولية.',
     'يصف مظهر الشخصيات، ويعبّر عن مشاعره نحوها بجمل خبرية بالفصحى.',
     'يعيد سرد أحداث النص بالترتيب، ويقترح طرقًا للتعاون في الصف والأسرة.',
   ],
@@ -3236,10 +3292,10 @@ const RASHID_LESSON = {
   ],
   /* أحداث النص لفحص ترتيب السرد (كلمات دالة مميِّزة بعد التطبيع) */
   events: [
-    { id: 'e1', label: 'سؤال المعلمة واختيار راشد معلمًا صغيرًا', keys: ['رفع', 'يده', 'اختار', 'الصغير', 'حماس', 'دخلت'] },
-    { id: 'e2', label: 'توزيع أوراق العمل على الزملاء', keys: ['وزع', 'توزيع', 'اوراق', 'الورق'] },
+    { id: 'e1', label: 'سؤال المعلمة واختيار راشد معلمًا صغيرًا', keys: ['رفع', 'يده', 'اختار', 'اختارت', 'فاختارت', 'اختارته', 'الصغير', 'حماس', 'دخلت', 'سالت'] },
+    { id: 'e2', label: 'توزيع أوراق العمل وتنظيم العمل', keys: ['وزع', 'توزيع', 'اوراق', 'الورق', 'تنظيم', 'نظم', 'ينظم', 'نظام'] },
     { id: 'e3', label: 'مساعدة جاسم في العثور على قلمه', keys: ['جاسم', 'قلم', 'العثور', 'وجد', 'يبحث'] },
-    { id: 'e4', label: 'ترتيب الكتب على الرف بعد انتهاء الحصة والشعور بالفخر', keys: ['الكتب', 'رتب', 'ترتيب', 'الرف', 'فخر', 'احسنت'] },
+    { id: 'e4', label: 'ترتيب الكتب على الرف بعد انتهاء الحصة', keys: ['الكتب', 'رتب', 'ترتيب', 'الرف'] },
   ],
   activities: [
     // محطة الفهم — الأنشطة ذات المؤشر (indicator) تُحتسب في بطاقة ملاحظة الاستماع
@@ -3247,15 +3303,23 @@ const RASHID_LESSON = {
       prompt: 'مَا أَسْمَاءُ الشَّخْصِيَّاتِ فِي الْقِصَّةِ؟ {اخْتَرْ|اخْتَارِي} كُلَّ شَخْصِيَّةٍ {سَمِعْتَ|سَمِعْتِ} عَنْهَا.',
       answer: 'شَخْصِيَّاتُ الْقِصَّةِ: الْمُعَلِّمَةُ مَهَا، وَرَاشِدٌ، وَجَاسِمٌ.',
       options: [{ img: 'book:rc_maha', t: 'الْمُعَلِّمَةُ مَهَا', ok: true }, { img: 'book:rc_rashid', t: 'رَاشِدٌ', ok: true }, { img: 'book:rc_jasim', t: 'جَاسِمٌ', ok: true }, { img: 'book:wc_reem', t: 'رِيمُ' }, { img: 'book:c_arnoub', t: 'أَرْنُوبٌ' }, { img: 'book:c_grandpa_tight', t: 'الْجَدُّ' }] },
-    { id: 'm3', station: 'understand', speaker: 'reem', type: 'choose', skill: 'place', indicator: 'places', hintScene: 0,
+    { id: 'm3', station: 'understand', speaker: 'reem', type: 'choose', skill: 'place', indicator: null, hintScene: 0,
       prompt: 'أَيْنَ حَدَثَتْ أَحْدَاثُ النَّصِّ؟',
       answer: 'حَدَثَتْ فِي الصَّفِّ؛ دَخَلَتِ الْمُعَلِّمَةُ مَهَا الصَّفَّ مُبْتَسِمَةً.',
       options: [{ art: 'classroom', t: 'فِي الصَّفِّ', ok: true }, { art: 'house', t: 'فِي الْبَيْتِ' }, { art: 'souq', t: 'فِي السُّوقِ' }, { art: 'airport', t: 'فِي الْمَطَارِ' }] },
-    { id: 'm10', station: 'understand', speaker: 'reem', type: 'choose', skill: 'time', indicator: 'time', hintScene: 0,
+    { id: 'm11', station: 'understand', speaker: 'hamad', type: 'multi', skill: 'place', indicator: 'places', hintScene: [0, 3], textOnly: true,
+      prompt: '{اخْتَرْ|اخْتَارِي} كُلَّ الْأَمَاكِنِ الَّتِي ذُكِرَتْ فِي النَّصِّ.',
+      answer: 'الْمَكَانَانِ فِي النَّصِّ: الصَّفُّ، وَالرَّفُّ.',
+      options: [{ t: 'الصَّفُّ', ok: true }, { t: 'الْبَيْتُ' }, { t: 'الرَّفُّ', ok: true }, { t: 'السُّوقُ' }, { t: 'الْمَطَارُ' }, { t: 'الْحَدِيقَةُ' }] },
+    { id: 'm12', station: 'understand', speaker: 'reem', type: 'choose', skill: 'characters', indicator: 'direct', hintScene: 0,
+      prompt: 'مَنِ اخْتَارَتْهُ الْمُعَلِّمَةُ لِيَكُونَ الْمُعَلِّمَ الصَّغِيرَ؟',
+      answer: 'رَفَعَ رَاشِدٌ يَدَهُ بِحَمَاسٍ، فَاخْتَارَتْهُ مُعَلِّمَتُهُ.',
+      options: [{ img: 'book:rc_rashid', t: 'رَاشِدٌ', ok: true }, { img: 'book:rc_jasim', t: 'جَاسِمٌ' }, { img: 'book:hc_hamad', t: 'حَمَدٌ' }] },
+    { id: 'm10', station: 'understand', speaker: 'reem', type: 'choose', skill: 'time', indicator: null, hintScene: 0,
       prompt: 'مَتَى دَخَلَتِ الْمُعَلِّمَةُ مَهَا الصَّفَّ؟',
       answer: 'دَخَلَتِ الْمُعَلِّمَةُ مَهَا الصَّفَّ فِي صَبَاحٍ جَمِيلٍ.',
       options: [{ art: 'morning', t: 'فِي صَبَاحٍ جَمِيلٍ', ok: true }, { art: 'noon', t: 'عِنْدَ الظُّهْرِ' }, { art: 'night', t: 'فِي اللَّيْلِ' }] },
-    { id: 'm4', station: 'understand', speaker: 'hamad', type: 'choose', skill: 'events', indicator: 'direct', hintScene: 0, textOnly: true,
+    { id: 'm4', station: 'understand', speaker: 'hamad', type: 'choose', skill: 'events', indicator: null, hintScene: 0, textOnly: true,
       prompt: 'سَأَلَتِ الْمُعَلِّمَةُ: «مَنْ يُحِبُّ أَنْ يَكُونَ الْمُعَلِّمَ الصَّغِيرَ الْيَوْمَ؟» فَمَاذَا فَعَلَ رَاشِدٌ؟',
       answer: 'رَفَعَ رَاشِدٌ يَدَهُ بِحَمَاسٍ، فَاخْتَارَتْهُ مُعَلِّمَتُهُ.',
       options: [{ t: 'رَفَعَ يَدَهُ بِحَمَاسٍ.', ok: true }, { t: 'خَرَجَ مِنَ الصَّفِّ.' }, { t: 'سَكَتَ وَلَمْ يُجِبْ.' }] },
@@ -3263,22 +3327,26 @@ const RASHID_LESSON = {
       prompt: 'مَاذَا وَزَّعَ رَاشِدٌ عَلَى زُمَلَائِهِ؟',
       answer: 'وَزَّعَ رَاشِدٌ أَوْرَاقَ الْعَمَلِ عَلَى زُمَلَائِهِ بِهُدُوءٍ وَنِظَامٍ.',
       options: [{ art: 'worksheet', t: 'أَوْرَاقَ الْعَمَلِ', ok: true }, { art: 'books', t: 'الْكُتُبَ' }, { art: 'pencil', t: 'الْأَقْلَامَ' }] },
-    { id: 'm6', station: 'understand', speaker: 'hamad', type: 'choose', skill: 'details', indicator: 'direct', hintScene: 2,
+    { id: 'm6', station: 'understand', speaker: 'hamad', type: 'choose', skill: 'details', indicator: null, hintScene: 2,
       prompt: 'فِيمَ سَاعَدَ رَاشِدٌ صَدِيقَهُ جَاسِمًا؟',
       answer: 'سَاعَدَهُ فِي الْعُثُورِ عَلَى قَلَمِهِ.',
       options: [{ art: 'pencil', t: 'فِي الْعُثُورِ عَلَى قَلَمِهِ', ok: true }, { art: 'backpack', t: 'فِي حَمْلِ حَقِيبَتِهِ' }, { art: 'ball', t: 'فِي اللَّعِبِ بِالْكُرَةِ' }] },
+    { id: 'm13', station: 'understand', speaker: 'hamad', type: 'choose', skill: 'characters', indicator: 'direct', hintScene: 2,
+      prompt: 'مَنِ الصَّدِيقُ الَّذِي سَاعَدَهُ رَاشِدٌ فِي الْعُثُورِ عَلَى قَلَمِهِ؟',
+      answer: 'سَاعَدَ رَاشِدٌ صَدِيقَهُ جَاسِمًا فِي الْعُثُورِ عَلَى قَلَمِهِ.',
+      options: [{ img: 'book:rc_jasim', t: 'جَاسِمٌ', ok: true }, { img: 'book:hc_hamad', t: 'حَمَدٌ' }, { img: 'book:hc_rashid', t: 'يُوسُفُ' }] },
     { id: 'm7', station: 'understand', speaker: 'reem', type: 'choose', skill: 'details', indicator: 'direct', hintScene: 3,
       prompt: 'مَاذَا فَعَلَ رَاشِدٌ بَعْدَ انْتِهَاءِ الْحِصَّةِ؟',
       answer: 'رَتَّبَ رَاشِدٌ الْكُتُبَ عَلَى الرَّفِّ بَعْدَ انْتِهَاءِ الْحِصَّةِ.',
       options: [{ art: 'books', t: 'رَتَّبَ الْكُتُبَ عَلَى الرَّفِّ', ok: true }, { art: 'teacher', t: 'كَتَبَ عَلَى السَّبُّورَةِ' }, { art: 'water', t: 'سَقَى النَّبَاتَاتِ' }] },
-    { id: 'm8', station: 'understand', speaker: 'hamad', type: 'multi', skill: 'details', indicator: 'direct', hintScene: [1, 3], textOnly: true,
+    { id: 'm8', station: 'understand', speaker: 'hamad', type: 'multi', skill: 'details', indicator: null, hintScene: [1, 3], textOnly: true,
       prompt: '{ضَعْ|ضَعِي} عَلَامَةَ (صَحّ) أَمَامَ كُلِّ جُمْلَةٍ صَحِيحَةٍ.',
       answer: 'الْجُمْلَتَانِ الصَّحِيحَتَانِ: شَعَرَ رَاشِدٌ بِالْفَخْرِ، وَالتَّعَاوُنُ يَجْعَلُ الْعَمَلَ أَسْهَلَ وَأَمْتَعَ. أَمَّا تَصْحِيحُ الْأَوْرَاقِ فَخَطَأٌ؛ لِأَنَّ رَاشِدًا وَزَّعَهَا.',
       options: [{ t: 'سَيَقُومُ رَاشِدٌ بِتَصْحِيحِ أَوْرَاقِ الْعَمَلِ.' }, { t: 'شَعَرَ رَاشِدٌ بِالْفَخْرِ؛ لِأَنَّهُ سَاعَدَ زُمَلَاءَهُ وَمُعَلِّمَتَهُ.', ok: true }, { t: 'التَّعَاوُنُ يَجْعَلُ الْعَمَلَ أَسْهَلَ وَأَمْتَعَ.', ok: true }] },
     { id: 'm9', station: 'understand', speaker: 'reem', type: 'choose', skill: 'meaning', indicator: 'meaning', hintScene: [0, 3], textOnly: true,
       prompt: 'عَمَّ يَتَحَدَّثُ النَّصُّ الْمَسْمُوعُ؟',
-      answer: 'يَتَحَدَّثُ النَّصُّ عَنِ اخْتِيَارِ رَاشِدٍ لِيَكُونَ الْمُعَلِّمَ الصَّغِيرَ، وَمُسَاعَدَتِهِ لِزُمَلَائِهِ وَمُعَلِّمَتِهِ، وَأَهَمِّيَّةِ التَّعَاوُنِ.',
-      options: [{ t: 'عَنْ رَاشِدٍ الَّذِي سَاعَدَ زُمَلَاءَهُ وَمُعَلِّمَتَهُ، وَعَنْ أَهَمِّيَّةِ التَّعَاوُنِ.', ok: true }, { t: 'عَنْ رِحْلَةِ الصَّفِّ إِلَى الْحَدِيقَةِ.' }, { t: 'عَنْ طَالِبٍ أَضَاعَ حَقِيبَتَهُ فِي الْمَدْرَسَةِ.' }] },
+      answer: 'يَتَحَدَّثُ النَّصُّ عَنِ التَّعَاوُنِ وَمُسَاعَدَةِ الْآخَرِينَ وَتَحَمُّلِ الْمَسْؤُولِيَّةِ.',
+      options: [{ t: 'عَنِ التَّعَاوُنِ وَمُسَاعَدَةِ الْآخَرِينَ وَتَحَمُّلِ الْمَسْؤُولِيَّةِ.', ok: true }, { t: 'عَنْ رِحْلَةِ الصَّفِّ إِلَى الْحَدِيقَةِ.' }, { t: 'عَنْ طَالِبٍ أَضَاعَ حَقِيبَتَهُ فِي الْمَدْرَسَةِ.' }] },
     // محطة التحدي
     { id: 'n1', station: 'challenge', speaker: 'reem', type: 'order', skill: 'sequence', indicator: null,
       prompt: '{رَتِّبِ|رَتِّبِي} الصُّوَرَ بِحَسَبِ أَحْدَاثِ النَّصِّ: {اضْغَطْ|اضْغَطِي} عَلَى الصُّوَرِ بِالتَّرْتِيبِ.',
@@ -3288,10 +3356,10 @@ const RASHID_LESSON = {
       prompt: 'مَنْ قَالَ: «أَحْسَنْتَ يَا رَاشِدُ! فَالتَّعَاوُنُ يَجْعَلُ الْعَمَلَ أَسْهَلَ وَأَمْتَعَ»؟',
       answer: 'قَالَتْهُ الْمُعَلِّمَةُ مَهَا لِرَاشِدٍ.',
       options: [{ img: 'book:rc_maha', t: 'الْمُعَلِّمَةُ مَهَا', ok: true }, { img: 'book:rc_jasim', t: 'جَاسِمٌ' }, { img: 'book:rc_rashid', t: 'رَاشِدٌ' }] },
-    { id: 'n3', station: 'challenge', speaker: 'reem', type: 'multi', skill: 'time', indicator: 'time', hintScene: [0, 3], textOnly: true,
-      prompt: '{اخْتَرِ|اخْتَارِي} الْعِبَارَاتِ الَّتِي تَدُلُّ عَلَى الزَّمَانِ فِي النَّصِّ.',
-      answer: 'عِبَارَاتُ الزَّمَانِ: فِي صَبَاحٍ جَمِيلٍ، الْيَوْمَ، بَعْدَ انْتِهَاءِ الْحِصَّةِ.',
-      options: [{ t: 'فِي صَبَاحٍ جَمِيلٍ', ok: true }, { t: 'الْيَوْمَ', ok: true }, { t: 'بَعْدَ انْتِهَاءِ الْحِصَّةِ', ok: true }, { t: 'بِهُدُوءٍ وَنِظَامٍ' }, { t: 'عَلَى الرَّفِّ' }, { t: 'بِحَمَاسٍ' }] },
+    { id: 'n3', station: 'challenge', speaker: 'reem', type: 'choose', skill: 'time', indicator: 'time', hintScene: 0, textOnly: true,
+      prompt: '{اخْتَرِ|اخْتَارِي} الْعِبَارَةَ الَّتِي تَدُلُّ عَلَى الزَّمَانِ فِي النَّصِّ.',
+      answer: 'عِبَارَةُ الزَّمَانِ: فِي صَبَاحٍ جَمِيلٍ.',
+      options: [{ t: 'فِي صَبَاحٍ جَمِيلٍ', ok: true }, { t: 'بِهُدُوءٍ وَنِظَامٍ' }, { t: 'عَلَى الرَّفِّ' }, { t: 'بِحَمَاسٍ' }] },
     { id: 'n4', station: 'challenge', speaker: 'hamad', type: 'multi', skill: 'inference', indicator: null, hintScene: [1, 2, 3],
       prompt: '{اخْتَرِ|اخْتَارِي} الصُّوَرَ الَّتِي تَدُلُّ عَلَى التَّعَاوُنِ فِي الصَّفِّ.',
       answer: 'الصُّوَرُ الَّتِي تَدُلُّ عَلَى التَّعَاوُنِ فِي الصَّفِّ: مُسَاعَدَةُ الصَّدِيقِ، وَمُسَاعَدَةُ الْمُعَلِّمَةِ، وَإِعَارَةُ الْقَلَمِ. أَمَّا الشِّجَارُ عَلَى الْقَلَمِ وَبَعْثَرَةُ الْأَوْرَاقِ فَلَا تَدُلَّانِ عَلَى التَّعَاوُنِ.',
@@ -3396,7 +3464,7 @@ const RASHID_LESSON = {
    والأسئلة كلها باسم حمد لا بضمير المتكلم، و«الربط بالحياة» سؤال عن طعام صحي يُعدّ مع الأم.
    ========================================================================== */
 const OMMI_LESSON = {
-  id: 'ommi', version: 4, forceFrom: 4, builtin: true, published: true, order: 3,
+  id: 'ommi', version: 5, forceFrom: 5, builtin: true, published: true, order: 3,
   title: 'الاستماع والتحدث: أساعد أمي',
   short: 'أساعد أمي',
   source: 'الوحدة الثالثة: صحتي — النص الأول',
@@ -3404,9 +3472,9 @@ const OMMI_LESSON = {
   skills: ['الاستماع', 'الفهم', 'التحدث'],
   outcomes: [
     'يتعرّف شخصيتي النص المسموع: حمدًا وأمه، ويدرك أن حمدًا هو الذي يحكي.',
-    'يحدد مكان الأحداث (المطبخ)، والعبارات الدالة على الزمان في النص.',
-    'يجيب عن الأسئلة المباشرة، ويميّز الجملة الصحيحة من الخطأ.',
-    'يختار المعنى العام للنص: مساعدة الأم في إعداد العشاء مع الحفاظ على السلامة.',
+    'يذكر مكان الأحداث (المطبخ)، ويحدّد العبارة الدالة على الزمان (في مساء يوم الجمعة).',
+    'يجيب عن الأسئلة المباشرة: ماذا ساعد حمد أمه في إعداده؟ ماذا غسل؟ لماذا لم يستخدم السكين الحادة؟ بماذا زيّن السلطة؟',
+    'يختار المعنى العام للنص: مساعدة الأم والتعاون معها في إعداد طعام صحي.',
     'يصف مظهر الشخصيات ويعبّر عن مشاعره نحوها بجمل خبرية بالفصحى.',
     'يعيد سرد الأحداث بالترتيب، ويذكر طعامًا صحيًّا يحب أن يعدّه مع أمه ويعلّل اختياره (الربط بالحياة).',
   ],
@@ -3452,11 +3520,15 @@ const OMMI_LESSON = {
       prompt: 'أَيْنَ حَدَثَتْ أَحْدَاثُ النَّصِّ؟',
       answer: 'حَدَثَتْ فِي الْمَطْبَخِ؛ دَخَلَ حَمَدٌ الْمَطْبَخَ لِيُسَاعِدَ أُمَّهُ.',
       options: [{ art: 'kitchen', t: 'فِي الْمَطْبَخِ', ok: true }, { art: 'classroom', t: 'فِي الصَّفِّ' }, { art: 'garden', t: 'فِي الْحَدِيقَةِ' }, { art: 'souq', t: 'فِي السُّوقِ' }] },
+    { id: 'q10', station: 'understand', speaker: 'reem', type: 'choose', skill: 'details', indicator: 'direct', hintScene: 0, textOnly: true,
+      prompt: 'مَاذَا سَاعَدَ حَمَدٌ أُمَّهُ فِي إِعْدَادِهِ؟',
+      answer: 'دَخَلَ حَمَدٌ الْمَطْبَخَ لِيُسَاعِدَ أُمَّهُ فِي إِعْدَادِ طَعَامِ الْعَشَاءِ.',
+      options: [{ t: 'طَعَامُ الْعَشَاءِ', ok: true }, { t: 'طَعَامُ الْإِفْطَارِ' }, { t: 'كَعْكَةُ الْعِيدِ' }] },
     { id: 'q4', station: 'understand', speaker: 'hamad', type: 'choose', skill: 'details', indicator: 'direct', hintScene: 0,
-      prompt: '{أَكْمِلْ|أَكْمِلِي}: سَاعَدَ حَمَدٌ أُمَّهُ فِي...',
-      answer: 'سَاعَدَ حَمَدٌ أُمَّهُ فِي غَسْلِ الْخِيَارِ وَالطَّمَاطِمِ بِالْمَاءِ النَّظِيفِ.',
-      options: [{ art: 'washveg', t: 'غَسْلِ الْخِيَارِ وَالطَّمَاطِمِ', ok: true }, { art: 'knife', t: 'تَقْطِيعِ الْخَضْرَاوَاتِ بِالسِّكِّينِ' }, { art: 'rice', t: 'طَبْخِ الْأَرُزِّ' }] },
-    { id: 'q5', station: 'understand', speaker: 'reem', type: 'choose', skill: 'details', indicator: 'direct', hintScene: 2,
+      prompt: 'مَاذَا غَسَلَ حَمَدٌ؟',
+      answer: 'غَسَلَ حَمَدٌ الْخِيَارَ وَالطَّمَاطِمَ بِالْمَاءِ النَّظِيفِ.',
+      options: [{ art: 'washveg', t: 'الْخِيَارَ وَالطَّمَاطِمَ', ok: true }, { art: 'dishes', t: 'الْأَطْبَاقَ' }, { art: 'rice', t: 'الْأَرُزَّ' }] },
+    { id: 'q5', station: 'understand', speaker: 'reem', type: 'choose', skill: 'details', indicator: null, hintScene: 2,
       prompt: '{أَكْمِلْ|أَكْمِلِي}: أَضَافَ حَمَدٌ إِلَى السَّلَطَةِ قَلِيلًا مِنْ...',
       answer: 'أَضَافَ حَمَدٌ إِلَى السَّلَطَةِ قَلِيلًا مِنْ عَصِيرِ اللَّيْمُونِ وَزَيْتِ الزَّيْتُونِ.',
       options: [{ art: 'sugar', t: 'السُّكَّرِ' }, { art: 'lemon', t: 'عَصِيرِ اللَّيْمُونِ', ok: true }, { art: 'honey', t: 'الْعَسَلِ' }] },
@@ -3464,7 +3536,7 @@ const OMMI_LESSON = {
       prompt: '{أَكْمِلْ|أَكْمِلِي}: زَيَّنَ حَمَدٌ أَطْبَاقَ السَّلَطَةِ بِـ...',
       answer: 'زَيَّنَ حَمَدٌ أَطْبَاقَ السَّلَطَةِ بِأَوْرَاقِ النَّعْنَاعِ الْخَضْرَاءِ.',
       options: [{ art: 'cream', t: 'الْقِشْدَةِ' }, { art: 'butter', t: 'الزُّبْدَةِ' }, { art: 'mint', t: 'أَوْرَاقِ النَّعْنَاعِ', ok: true }] },
-    { id: 'q7', station: 'understand', speaker: 'reem', type: 'multi', skill: 'details', indicator: 'direct', hintScene: [0, 1], textOnly: true,
+    { id: 'q7', station: 'understand', speaker: 'reem', type: 'multi', skill: 'details', indicator: null, hintScene: [0, 1], textOnly: true,
       prompt: '{ضَعْ|ضَعِي} عَلَامَةَ (صَحّ) أَمَامَ كُلِّ جُمْلَةٍ صَحِيحَةٍ.',
       answer: 'الْجُمْلَتَانِ الصَّحِيحَتَانِ: «قَطَّعَتِ الْأُمُّ الْخَضْرَاوَاتِ؛ لِأَنَّ حَمَدًا صَغِيرٌ»، وَ«سَاعَدَ حَمَدٌ أُمَّهُ فِي إِعْدَادِ طَعَامِ الْعَشَاءِ». أَمَّا «قَطَّعَ حَمَدٌ الْخِيَارَ وَالطَّمَاطِمَ بِنَفْسِهِ» فَخَطَأٌ؛ لِأَنَّ الْأُمَّ هِيَ الَّتِي قَطَّعَتْهُمَا.',
       options: [{ t: 'قَطَّعَتِ الْأُمُّ الْخَضْرَاوَاتِ؛ لِأَنَّ حَمَدًا صَغِيرٌ.', ok: true }, { t: 'قَطَّعَ حَمَدٌ الْخِيَارَ وَالطَّمَاطِمَ بِنَفْسِهِ.' }, { t: 'سَاعَدَ حَمَدٌ أُمَّهُ فِي إِعْدَادِ طَعَامِ الْعَشَاءِ.', ok: true }] },
@@ -3474,8 +3546,8 @@ const OMMI_LESSON = {
       options: [{ t: 'لِأَنَّ حَمَدًا صَغِيرٌ، وَالسِّكِّينَ حَادَّةٌ.', ok: true }, { t: 'لِأَنَّ حَمَدًا لَا يُحِبُّ الْخَضْرَاوَاتِ.' }, { t: 'لِأَنَّ حَمَدًا كَانَ يَلْعَبُ بِالْكُرَةِ.' }] },
     { id: 'q9', station: 'understand', speaker: 'reem', type: 'choose', skill: 'meaning', indicator: 'meaning', hintScene: [0, 3], textOnly: true,
       prompt: 'عَمَّ يَتَحَدَّثُ النَّصُّ الْمَسْمُوعُ؟',
-      answer: 'يَتَحَدَّثُ النَّصُّ عَنْ حَمَدٍ الَّذِي سَاعَدَ أُمَّهُ فِي إِعْدَادِ طَعَامِ الْعَشَاءِ، وَحَافَظَ عَلَى سَلَامَتِهِ فَلَمْ يَسْتَخْدِمِ السِّكِّينَ الْحَادَّةَ.',
-      options: [{ t: 'عَنْ حَمَدٍ الَّذِي سَاعَدَ أُمَّهُ فِي إِعْدَادِ طَعَامِ الْعَشَاءِ.', ok: true }, { t: 'عَنْ حَمَدٍ الَّذِي طَبَخَ الْعَشَاءَ وَحْدَهُ.' }, { t: 'عَنْ رِحْلَةٍ إِلَى السُّوقِ لِشِرَاءِ الْخَضْرَاوَاتِ.' }] },
+      answer: 'يَتَحَدَّثُ النَّصُّ عَنْ مُسَاعَدَةِ الْأُمِّ وَالتَّعَاوُنِ مَعَهَا فِي إِعْدَادِ طَعَامٍ صِحِّيٍّ.',
+      options: [{ t: 'عَنْ مُسَاعَدَةِ الْأُمِّ وَالتَّعَاوُنِ مَعَهَا فِي إِعْدَادِ طَعَامٍ صِحِّيٍّ.', ok: true }, { t: 'عَنْ حَمَدٍ الَّذِي طَبَخَ الْعَشَاءَ وَحْدَهُ.' }, { t: 'عَنْ رِحْلَةٍ إِلَى السُّوقِ لِشِرَاءِ الْخَضْرَاوَاتِ.' }] },
     // محطة التحدي
     { id: 'y1', station: 'challenge', speaker: 'reem', type: 'order', skill: 'sequence', indicator: null,
       prompt: '{رَتِّبِ|رَتِّبِي} الصُّوَرَ بِحَسَبِ أَحْدَاثِ النَّصِّ: {اضْغَطْ|اضْغَطِي} عَلَى الصُّوَرِ بِالتَّرْتِيبِ.',
@@ -3485,10 +3557,10 @@ const OMMI_LESSON = {
       prompt: 'مَنْ قَالَ: «بَارَكَ اللَّهُ فِيكَ يَا حَمَدُ»؟',
       answer: 'قَالَتْهُ أُمُّ حَمَدٍ حِينَ شَكَرَتْهُ عَلَى مُسَاعَدَتِهِ.',
       options: [{ img: 'book:kc_mother', t: 'أُمُّ حَمَدٍ', ok: true }, { img: 'book:kc_hamad', t: 'حَمَدٌ' }, { img: 'book:rc_maha', t: 'الْمُعَلِّمَةُ مَهَا' }] },
-    { id: 'y3', station: 'challenge', speaker: 'reem', type: 'multi', skill: 'time', indicator: 'time', hintScene: [0, 2], textOnly: true,
-      prompt: '{اخْتَرِ|اخْتَارِي} الْعِبَارَاتِ الَّتِي تَدُلُّ عَلَى الزَّمَانِ فِي النَّصِّ.',
-      answer: 'عِبَارَتَا الزَّمَانِ: فِي مَسَاءِ يَوْمِ الْجُمُعَةِ، وَبَعْدَ ذَلِكَ.',
-      options: [{ t: 'فِي مَسَاءِ يَوْمِ الْجُمُعَةِ', ok: true }, { t: 'بِالْمَاءِ النَّظِيفِ' }, { t: 'بَعْدَ ذَلِكَ', ok: true }, { t: 'فِي أَطْبَاقٍ صَغِيرَةٍ' }, { t: 'بِالسِّكِّينِ' }, { t: 'فِي الْمَطْبَخِ' }] },
+    { id: 'y3', station: 'challenge', speaker: 'reem', type: 'choose', skill: 'time', indicator: 'time', hintScene: 0, textOnly: true,
+      prompt: '{اخْتَرِ|اخْتَارِي} الْعِبَارَةَ الَّتِي تَدُلُّ عَلَى الزَّمَانِ فِي النَّصِّ.',
+      answer: 'عِبَارَةُ الزَّمَانِ: فِي مَسَاءِ يَوْمِ الْجُمُعَةِ.',
+      options: [{ t: 'فِي مَسَاءِ يَوْمِ الْجُمُعَةِ', ok: true }, { t: 'بِالْمَاءِ النَّظِيفِ' }, { t: 'فِي أَطْبَاقٍ صَغِيرَةٍ' }, { t: 'فِي الْمَطْبَخِ' }] },
     { id: 'y4', station: 'challenge', speaker: 'hamad', type: 'multi', skill: 'inference', indicator: null, hintScene: [0, 1],
       prompt: '{اخْتَرِ|اخْتَارِي} الصُّوَرَ الَّتِي تَدُلُّ عَلَى عَادَاتٍ صِحِّيَّةٍ وَآمِنَةٍ.',
       answer: 'الْعَادَاتُ الصِّحِّيَّةُ وَالْآمِنَةُ: غَسْلُ الْخَضْرَاوَاتِ بِالْمَاءِ النَّظِيفِ، وَتَرْكُ السِّكِّينِ الْحَادَّةِ لِلْكِبَارِ، وَأَكْلُ السَّلَطَةِ. أَمَّا الْإِكْثَارُ مِنَ الْحَلْوَى وَلَمْسُ السِّكِّينِ الْحَادَّةِ فَعَادَتَانِ ضَارَّتَانِ.',
@@ -3592,7 +3664,7 @@ const OMMI_LESSON = {
    النص مبني على نص «في حب الوطن»، فاستُعملت تفاصيله (المطار، المهندس، شهران، البحرين) مموّهات.
    ========================================================================== */
 const RISALA_LESSON = {
-  id: 'risala', version: 3, forceFrom: 3, builtin: true, published: true, order: 0.5,
+  id: 'risala', version: 4, forceFrom: 4, builtin: true, published: true, order: 0.5,
   title: 'الاستماع والتحدث: رسالة للوطن',
   short: 'رسالة للوطن',
   source: 'الوحدة الأولى: وطني — النص الثاني',
@@ -3600,9 +3672,9 @@ const RISALA_LESSON = {
   skills: ['الاستماع', 'الفهم', 'التحدث'],
   outcomes: [
     'يتعرّف شخصيات النص المسموع ويسمّيها: سالم، وأخته سارة، والأم موزة، والأب.',
-    'يذكر الأماكن الواردة في النص (ميناء الدوحة، والخارج، وقطر)، ويحدّد العبارات الدالة على الزمان.',
-    'يجيب عن الأسئلة المباشرة: إلى أين؟ متى؟ لماذا؟ ماذا يعمل؟ كم؟',
-    'يتتبّع أحداث النص حتى خاتمته، ويقارن بينه وبين نص «في حب الوطن».',
+    'يذكر الأماكن الواردة في النص (ميناء الدوحة، وقطر)، ويحدّد العبارات الدالة على الزمان (في الصباح الباكر، ثلاثة أشهر).',
+    'يجيب عن الأسئلة المباشرة: إلى أين ذهب سالم مع أسرته؟ ما عمل والده؟ لماذا سيسافر؟ كم سيغيب؟ ماذا وعدهم؟',
+    'يختار المعنى العام للنص: خدمة الوطن من خلال التعلم والتدريب واكتساب الخبرات، ويقارن بينه وبين نص «في حب الوطن».',
     'يصف مظهر الشخصيات، ويعبّر عن مشاعره نحوها بجمل خبرية بالفصحى.',
     'يعيد سرد أحداث النص بالترتيب، ويقدّم رأيًا أو توقّعًا مرتبطًا بها.',
   ],
@@ -3630,10 +3702,10 @@ const RISALA_LESSON = {
     ] },
   ],
   events: [
-    { id: 'e1', label: 'الذهاب إلى ميناء الدوحة في الصباح الباكر لتوديع الأب الطبيب', keys: ['ميناء', 'تودع', 'توديع', 'يودع', 'ودع', 'ذهب', 'الصباح', 'طبيب', 'تدريب'] },
+    { id: 'e1', label: 'الذهاب إلى ميناء الدوحة في الصباح الباكر لتوديع الأب الطبيب', keys: ['ميناء', 'تودع', 'توديع', 'يودع', 'ودع', 'وداع', 'ذهب', 'الصباح', 'طبيب', 'تدريب'] },
     { id: 'e2', label: 'بكاء سارة حين رأت والدها يتجه إلى السفينة', keys: ['بكت', 'تبكي', 'بكاء', 'السفينه', 'يتجه', 'ساره'] },
-    { id: 'e3', label: 'كلام الأم موزة: لا تقلقوا، سيغيب ثلاثة أشهر', keys: ['تقلقوا', 'تقلق', 'حنان', 'ثلاثه', 'اشهر', 'سيغيب'] },
-    { id: 'e4', label: 'وعد الأب برسالة مصورة يخبرهم فيها باسم البلد', keys: ['رساله', 'مصوره', 'البلد', 'سارسل', 'يرسل', 'اخبركم', 'يخبرهم'] },
+    { id: 'e3', label: 'طمأنة الأم موزة: لا تقلقوا، سيغيب ثلاثة أشهر', keys: ['تقلقوا', 'تقلق', 'حنان', 'ثلاثه', 'اشهر', 'سيغيب', 'طمانت', 'طمانتها', 'طمانهم', 'طمانه'] },
+    { id: 'e4', label: 'وعد الأب برسالة مصورة يخبرهم فيها باسم البلد', keys: ['رساله', 'مصوره', 'البلد', 'سارسل', 'يرسل', 'ارسال', 'اخبركم', 'يخبرهم', 'وعدهم', 'وعد'] },
   ],
   activities: [
     // محطة الفهم — أسئلة الكتاب المقترحة (v2، v3، v4، v6، v7) مع الشخصيات والأماكن والمعنى العام
@@ -3645,11 +3717,11 @@ const RISALA_LESSON = {
       prompt: 'إِلَى أَيْنَ ذَهَبَ سَالِمٌ مَعَ أُسْرَتِهِ؟',
       answer: 'ذَهَبَ سَالِمٌ مَعَ أُسْرَتِهِ إِلَى مِينَاءِ الدَّوْحَةِ لِيُوَدِّعَ أَبَاهُ.',
       options: [{ art: 'port', t: 'إِلَى مِينَاءِ الدَّوْحَةِ', ok: true }, { art: 'airport', t: 'إِلَى الْمَطَارِ' }, { art: 'souq', t: 'إِلَى السُّوقِ' }, { art: 'school', t: 'إِلَى الْمَدْرَسَةِ' }] },
-    { id: 'v10', station: 'understand', speaker: 'reem', type: 'choose', skill: 'time', indicator: 'time', hintScene: 0,
+    { id: 'v10', station: 'understand', speaker: 'reem', type: 'choose', skill: 'time', indicator: null, hintScene: 0,
       prompt: 'مَتَى ذَهَبَ سَالِمٌ لِيُوَدِّعَ أَبَاهُ؟',
       answer: 'ذَهَبَ سَالِمٌ لِيُوَدِّعَ أَبَاهُ فِي الصَّبَاحِ الْبَاكِرِ.',
       options: [{ art: 'morning', t: 'فِي الصَّبَاحِ الْبَاكِرِ', ok: true }, { art: 'noon', t: 'عِنْدَ الظُّهْرِ' }, { art: 'night', t: 'فِي اللَّيْلِ' }] },
-    { id: 'v3', station: 'understand', speaker: 'reem', type: 'choose', skill: 'details', indicator: 'direct', hintScene: 1, textOnly: true,
+    { id: 'v3', station: 'understand', speaker: 'reem', type: 'choose', skill: 'details', indicator: null, hintScene: 1, textOnly: true,
       prompt: 'لِمَاذَا بَكَتْ سَارَةُ؟',
       answer: 'بَكَتْ سَارَةُ؛ لِأَنَّهَا رَأَتْ وَالِدَهَا يَتَّجِهُ إِلَى السَّفِينَةِ.',
       options: [{ t: 'لِأَنَّهَا رَأَتْ وَالِدَهَا يَتَّجِهُ إِلَى السَّفِينَةِ.', ok: true }, { t: 'لِأَنَّهَا أَضَاعَتْ حَقِيبَتَهَا فِي الْمِينَاءِ.' }, { t: 'لِأَنَّهَا سَقَطَتْ عَلَى الْأَرْضِ.' }] },
@@ -3669,14 +3741,18 @@ const RISALA_LESSON = {
       prompt: 'كَمْ شَهْرًا سَيَغِيبُ الْأَبُ؟',
       answer: 'سَيَغِيبُ الْأَبُ ثَلَاثَةَ أَشْهُرٍ، ثُمَّ يَعُودُ بِعُلُومٍ تَنْفَعُ النَّاسَ.',
       options: [{ art: 'cal:2', t: 'شَهْرَيْنِ' }, { art: 'cal:3', t: 'ثَلَاثَةَ أَشْهُرٍ', ok: true }, { art: 'cal:5', t: 'خَمْسَةَ أَشْهُرٍ' }] },
+    { id: 'v11', station: 'understand', speaker: 'hamad', type: 'choose', skill: 'details', indicator: 'direct', hintScene: 3, textOnly: true,
+      prompt: 'مَاذَا وَعَدَ الْأَبُ أَبْنَاءَهُ؟',
+      answer: 'وَعَدَهُمْ أَبُوهُمْ أَنْ يُرْسِلَ إِلَيْهِمْ رِسَالَةً مُصَوَّرَةً، وَيُخْبِرَهُمْ فِيهَا بِاسْمِ الْبَلَدِ.',
+      options: [{ t: 'أَنْ يُرْسِلَ إِلَيْهِمْ رِسَالَةً مُصَوَّرَةً، وَيُخْبِرَهُمْ فِيهَا بِاسْمِ الْبَلَدِ.', ok: true }, { t: 'أَنْ يَشْتَرِيَ لَهُمْ هَدَايَا كَثِيرَةً.' }, { t: 'أَنْ يَأْخُذَهُمْ مَعَهُ فِي السَّفِينَةِ.' }] },
     { id: 'v8', station: 'understand', speaker: 'hamad', type: 'multi', skill: 'place', indicator: 'places', hintScene: 0,
       prompt: '{اخْتَرْ|اخْتَارِي} كُلَّ الْأَمَاكِنِ الَّتِي ذُكِرَتْ فِي النَّصِّ.',
-      answer: 'الْأَمَاكِنُ فِي النَّصِّ: مِينَاءُ الدَّوْحَةِ، وَالْخَارِجُ، وَقَطَرُ.',
-      options: [{ art: 'port', t: 'مِينَاءُ الدَّوْحَةِ', ok: true }, { art: 'airport', t: 'الْمَطَارُ' }, { art: 'globe', t: 'الْخَارِجُ', ok: true }, { art: 'flag_bh', t: 'مَمْلَكَةُ الْبَحْرَيْنِ' }, { art: 'flag_qa', t: 'قَطَرُ', ok: true }, { art: 'souq', t: 'السُّوقُ' }] },
+      answer: 'الْمَكَانَانِ فِي النَّصِّ: مِينَاءُ الدَّوْحَةِ، وَقَطَرُ.',
+      options: [{ art: 'port', t: 'مِينَاءُ الدَّوْحَةِ', ok: true }, { art: 'airport', t: 'الْمَطَارُ' }, { art: 'flag_bh', t: 'مَمْلَكَةُ الْبَحْرَيْنِ' }, { art: 'flag_qa', t: 'قَطَرُ', ok: true }, { art: 'souq', t: 'السُّوقُ' }] },
     { id: 'v9', station: 'understand', speaker: 'reem', type: 'choose', skill: 'meaning', indicator: 'meaning', hintScene: [0, 2], textOnly: true,
       prompt: 'مَا الْمَعْنَى الْعَامُّ لِلنَّصِّ؟',
-      answer: 'الْمَعْنَى الْعَامُّ: الْأَبُ الطَّبِيبُ سَيُسَافِرُ لِيَخْدُمَ وَطَنَهُ قَطَرَ، وَالْأُسْرَةُ سَتَنْتَظِرُ عَوْدَتَهُ بِصَبْرٍ.',
-      options: [{ t: 'الْأَبُ الطَّبِيبُ سَيُسَافِرُ لِيَخْدُمَ وَطَنَهُ قَطَرَ، وَالْأُسْرَةُ سَتَنْتَظِرُ عَوْدَتَهُ.', ok: true }, { t: 'سَتُسَافِرُ الْأُسْرَةُ كُلُّهَا فِي رِحْلَةٍ بَحْرِيَّةٍ لِلتَّسْلِيَةِ.' }, { t: 'الْأَبُ مُهَنْدِسٌ سَيُسَافِرُ إِلَى مَمْلَكَةِ الْبَحْرَيْنِ.' }] },
+      answer: 'الْمَعْنَى الْعَامُّ: خِدْمَةُ الْوَطَنِ مِنْ خِلَالِ التَّعَلُّمِ وَالتَّدْرِيبِ وَاكْتِسَابِ الْخِبْرَاتِ.',
+      options: [{ t: 'خِدْمَةُ الْوَطَنِ مِنْ خِلَالِ التَّعَلُّمِ وَالتَّدْرِيبِ وَاكْتِسَابِ الْخِبْرَاتِ.', ok: true }, { t: 'رِحْلَةٌ بَحْرِيَّةٌ لِلْأُسْرَةِ كُلِّهَا لِلتَّسْلِيَةِ.' }, { t: 'سَفَرُ مُهَنْدِسٍ إِلَى مَمْلَكَةِ الْبَحْرَيْنِ.' }] },
     // محطة التحدي
     { id: 'vx1', station: 'challenge', speaker: 'reem', type: 'order', skill: 'sequence', indicator: null,
       prompt: '{رَتِّبِ|رَتِّبِي} الصُّوَرَ بِحَسَبِ أَحْدَاثِ النَّصِّ: {اضْغَطْ|اضْغَطِي} عَلَى الصُّوَرِ بِالتَّرْتِيبِ.',
@@ -3688,8 +3764,8 @@ const RISALA_LESSON = {
       options: [{ img: 'book:vc_father', t: 'الْأَبُ' }, { img: 'book:vc_mother', t: 'الْأُمُّ مَوْزَةُ', ok: true }, { img: 'book:vc_reem', t: 'سَارَةُ' }] },
     { id: 'vx3', station: 'challenge', speaker: 'reem', type: 'multi', skill: 'time', indicator: 'time', hintScene: [0, 2], textOnly: true,
       prompt: '{اخْتَرِ|اخْتَارِي} الْعِبَارَاتِ الَّتِي تَدُلُّ عَلَى الزَّمَانِ فِي النَّصِّ.',
-      answer: 'عِبَارَاتُ الزَّمَانِ: فِي الصَّبَاحِ الْبَاكِرِ، ثَلَاثَةَ أَشْهُرٍ، ثُمَّ.',
-      options: [{ t: 'فِي الصَّبَاحِ الْبَاكِرِ', ok: true }, { t: 'إِلَى مِينَاءِ الدَّوْحَةِ' }, { t: 'ثَلَاثَةَ أَشْهُرٍ', ok: true }, { t: 'بِحَنَانٍ' }, { t: 'ثُمَّ', ok: true }, { t: 'طَبِيبًا' }] },
+      answer: 'عِبَارَتَا الزَّمَانِ: فِي الصَّبَاحِ الْبَاكِرِ، وَثَلَاثَةَ أَشْهُرٍ.',
+      options: [{ t: 'فِي الصَّبَاحِ الْبَاكِرِ', ok: true }, { t: 'إِلَى مِينَاءِ الدَّوْحَةِ' }, { t: 'ثَلَاثَةَ أَشْهُرٍ', ok: true }, { t: 'بِحَنَانٍ' }, { t: 'طَبِيبًا' }] },
     { id: 'vx5', station: 'challenge', speaker: 'reem', type: 'choose', skill: 'details', indicator: null, hintScene: 3, textOnly: true,
       prompt: 'كَيْفَ سَيَعْرِفُ الْأَبْنَاءُ اسْمَ الْبَلَدِ؟',
       answer: 'سَيُرْسِلُ إِلَيْهِمْ أَبُوهُمْ رِسَالَةً مُصَوَّرَةً، وَيُخْبِرُهُمْ فِيهَا بِاسْمِ الْبَلَدِ.',
@@ -3787,7 +3863,7 @@ const RISALA_LESSON = {
    وخيارات الأسئلة عن هذين التفصيلين رسوم واضحة.
    ========================================================================== */
 const MOSAID_LESSON = {
-  id: 'mosaid', version: 3, forceFrom: 3, builtin: true, published: true, order: 2.5,
+  id: 'mosaid', version: 4, forceFrom: 4, builtin: true, published: true, order: 2.5,
   title: 'الاستماع والتحدث: حمد.. المعلم المساعد',
   short: 'حمد.. المعلم المساعد',
   source: 'الوحدة الثانية: عالمي الصغير — النص الثاني',
@@ -3795,9 +3871,9 @@ const MOSAID_LESSON = {
   skills: ['الاستماع', 'الفهم', 'التحدث'],
   outcomes: [
     'يتعرّف شخصيات النص المسموع ويسمّيها: حمد، والمعلمة نورة، ويوسف.',
-    'يحدد مكان الأحداث، والعبارات الدالة على الزمان في النص.',
-    'يجيب عن الأسئلة المباشرة، ويميّز الجملة الصحيحة من الخطأ.',
-    'يستنتج القيمة التي يعلّمها النص: التعاون.',
+    'يذكر مكان الأحداث (الصف)، ويحدّد العبارة الدالة على الزمان (في صباح يوم دراسي نشيط).',
+    'يجيب عن الأسئلة المباشرة: من اختار الطلبة ليكون المعلم المساعد؟ مع من تعاون حمد؟ ماذا وزّع؟ ماذا حمل؟',
+    'يختار المعنى العام للنص: التعاون والمشاركة في إنجاز الأعمال داخل الصف.',
     'يصف الشخصيات ويعبّر عن مشاعره نحوها بجمل خبرية بالفصحى.',
     'يعيد سرد الأحداث بالترتيب، ويقارن بين «المعلم الصغير» و«المعلم المساعد».',
   ],
@@ -3826,10 +3902,9 @@ const MOSAID_LESSON = {
     ] },
   ],
   events: [
-    { id: 'e1', label: 'سؤال المعلمة نورة واختيار الطلبة حمدًا معلمًا مساعدًا', keys: ['اختار', 'نختار', 'تختارون', 'اختيار', 'المساعد', 'نوره', 'دخلت'] },
-    { id: 'e2', label: 'حمل لوحة الحروف مع الزميل يوسف', keys: ['يوسف', 'لوحه', 'الحروف'] },
-    { id: 'e3', label: 'توزيع أقلام التلوين والتأكد من نظافة الطاولات', keys: ['وزع', 'اقلام', 'التلوين', 'نظافه', 'الطاولات'] },
-    { id: 'e4', label: 'شعور حمد بالفخر وشكر المعلمة', keys: ['فخر', 'بارك', 'التعاون', 'ينجح', 'شكرت'] },
+    { id: 'e1', label: 'سؤال المعلمة نورة واختيار الطلبة حمدًا معلمًا مساعدًا', keys: ['اختار', 'نختار', 'تختارون', 'اختاروا', 'اختيار', 'المساعد', 'نوره', 'دخلت'] },
+    { id: 'e2', label: 'تعاون حمد مع زميله يوسف وحمل لوحة الحروف', keys: ['يوسف', 'تعاون', 'لوحه', 'الحروف', 'تقدم'] },
+    { id: 'e3', label: 'توزيع أقلام التلوين على المجموعات', keys: ['وزع', 'اقلام', 'التلوين', 'المجموعات', 'نظافه', 'الطاولات'] },
   ],
   activities: [
     // محطة الفهم — أسئلة الكتاب: أولًا (h4، h5، h6، h7)، ثانيًا (h8)، ثالثًا (h9 والتحدي hx5)
@@ -3853,22 +3928,26 @@ const MOSAID_LESSON = {
       prompt: 'مَاذَا حَمَلَ حَمَدٌ مَعَ زَمِيلِهِ يُوسُفَ؟',
       answer: 'حَمَلَ حَمَدٌ لَوْحَةَ الْحُرُوفِ مَعَ زَمِيلِهِ يُوسُفَ.',
       options: [{ art: 'letterboard', t: 'لَوْحَةَ الْحُرُوفِ', ok: true }, { art: 'backpack', t: 'الْحَقِيبَةَ' }, { art: 'worksheet', t: 'وَرَقَةَ الْعَمَلِ' }] },
+    { id: 'h10', station: 'understand', speaker: 'reem', type: 'choose', skill: 'characters', indicator: 'direct', hintScene: 1,
+      prompt: 'مَعَ مَنْ تَعَاوَنَ حَمَدٌ؟',
+      answer: 'حَمَلَ حَمَدٌ لَوْحَةَ الْحُرُوفِ مَعَ زَمِيلِهِ يُوسُفَ.',
+      options: [{ img: 'book:hc_rashid', t: 'يُوسُفُ', ok: true }, { img: 'book:rc_jasim', t: 'جَاسِمٌ' }, { img: 'book:rc_rashid', t: 'رَاشِدٌ' }] },
     { id: 'h6', station: 'understand', speaker: 'hamad', type: 'choose', skill: 'details', indicator: 'direct', hintScene: 2,
       prompt: 'مَاذَا وَزَّعَ حَمَدٌ عَلَى الْمَجْمُوعَاتِ؟',
       answer: 'وَزَّعَ حَمَدٌ أَقْلَامَ التَّلْوِينِ عَلَى الْمَجْمُوعَاتِ.',
       options: [{ art: 'worksheet', t: 'أَوْرَاقَ الْعَمَلِ' }, { art: 'crayons', t: 'أَقْلَامَ التَّلْوِينِ', ok: true }, { art: 'books', t: 'الْكُتُبَ' }] },
-    { id: 'h7', station: 'understand', speaker: 'reem', type: 'choose', skill: 'details', indicator: 'direct', hintScene: 3, textOnly: true,
+    { id: 'h7', station: 'understand', speaker: 'reem', type: 'choose', skill: 'details', indicator: null, hintScene: 3, textOnly: true,
       prompt: 'لِمَاذَا شَعَرَ حَمَدٌ بِالْفَخْرِ؟',
       answer: 'شَعَرَ حَمَدٌ بِالْفَخْرِ؛ لِأَنَّهُ سَاعَدَ زُمَلَاءَهُ وَمُعَلِّمَتَهُ.',
       options: [{ t: 'لِأَنَّهُ سَاعَدَ زُمَلَاءَهُ وَمُعَلِّمَتَهُ.', ok: true }, { t: 'لِأَنَّهُ فَازَ فِي مُسَابَقَةِ الرَّسْمِ.' }, { t: 'لِأَنَّهُ أَنْهَى وَاجِبَهُ وَحْدَهُ.' }] },
-    { id: 'h8', station: 'understand', speaker: 'hamad', type: 'multi', skill: 'details', indicator: 'direct', hintScene: [0, 2, 3], textOnly: true,
+    { id: 'h8', station: 'understand', speaker: 'hamad', type: 'multi', skill: 'details', indicator: null, hintScene: [0, 2, 3], textOnly: true,
       prompt: '{ضَعْ|ضَعِي} عَلَامَةَ (صَحّ) أَمَامَ كُلِّ جُمْلَةٍ صَحِيحَةٍ.',
       answer: 'الْجُمَلُ الصَّحِيحَةُ: اسْمُ الْمُعَلِّمَةِ نُورَةُ، وَتَأَكَّدَ حَمَدٌ مِنْ نَظَافَةِ الطَّاوِلَاتِ، وَبِالتَّعَاوُنِ يَنْجَحُ صَفُّنَا. أَمَّا «قَامَ حَمَدٌ بِتَصْحِيحِ دَفَاتِرِ التَّلَامِيذِ» فَخَطَأٌ؛ لَمْ يَذْكُرْهُ النَّصُّ.',
       options: [{ t: 'اسْمُ الْمُعَلِّمَةِ فِي النَّصِّ هُوَ نُورَةُ.', ok: true }, { t: 'قَامَ حَمَدٌ بِتَصْحِيحِ دَفَاتِرِ التَّلَامِيذِ.' }, { t: 'تَأَكَّدَ حَمَدٌ مِنْ نَظَافَةِ الطَّاوِلَاتِ قَبْلَ النَّشَاطِ التَّالِي.', ok: true }, { t: 'بِالتَّعَاوُنِ يَنْجَحُ صَفُّنَا.', ok: true }] },
     { id: 'h9', station: 'understand', speaker: 'reem', type: 'choose', skill: 'meaning', indicator: 'meaning', hintScene: 3, textOnly: true,
-      prompt: 'الْقِيمَةُ الَّتِي نَتَعَلَّمُهَا مِنَ النَّصِّ هِيَ:',
-      answer: 'نَتَعَلَّمُ مِنَ النَّصِّ قِيمَةَ التَّعَاوُنِ؛ فَبِالتَّعَاوُنِ يَنْجَحُ صَفُّنَا.',
-      options: [{ t: 'الصِّدْقُ' }, { t: 'التَّعَاوُنُ', ok: true }, { t: 'الشَّجَاعَةُ' }] },
+      prompt: 'مَا الْمَعْنَى الْعَامُّ لِلنَّصِّ؟',
+      answer: 'الْمَعْنَى الْعَامُّ: التَّعَاوُنُ وَالْمُشَارَكَةُ فِي إِنْجَازِ الْأَعْمَالِ دَاخِلَ الصَّفِّ؛ فَبِالتَّعَاوُنِ يَنْجَحُ صَفُّنَا.',
+      options: [{ t: 'مُسَابَقَةٌ فِي الرَّسْمِ وَالتَّلْوِينِ بَيْنَ الْمَجْمُوعَاتِ.' }, { t: 'التَّعَاوُنُ وَالْمُشَارَكَةُ فِي إِنْجَازِ الْأَعْمَالِ دَاخِلَ الصَّفِّ.', ok: true }, { t: 'اللَّعِبُ بِالْكُرَةِ فِي سَاحَةِ الْمَدْرَسَةِ.' }] },
     // محطة التحدي
     { id: 'hx1', station: 'challenge', speaker: 'reem', type: 'order', skill: 'sequence', indicator: null,
       prompt: '{رَتِّبِ|رَتِّبِي} الصُّوَرَ بِحَسَبِ أَحْدَاثِ النَّصِّ: {اضْغَطْ|اضْغَطِي} عَلَى الصُّوَرِ بِالتَّرْتِيبِ.',
@@ -3878,10 +3957,10 @@ const MOSAID_LESSON = {
       prompt: 'مَنْ قَالَ: «بَارَكَ اللَّهُ فِيكَ يَا حَمَدُ! بِالتَّعَاوُنِ يَنْجَحُ صَفُّنَا»؟',
       answer: 'قَالَتْهُ الْمُعَلِّمَةُ نُورَةُ لِحَمَدٍ.',
       options: [{ img: 'book:hc_rashid', t: 'يُوسُفُ' }, { img: 'book:hc_noura', t: 'الْمُعَلِّمَةُ نُورَةُ', ok: true }, { img: 'book:kc_mother', t: 'أُمُّ حَمَدٍ' }] },
-    { id: 'hx3', station: 'challenge', speaker: 'reem', type: 'multi', skill: 'time', indicator: 'time', hintScene: [0, 2], textOnly: true,
-      prompt: '{اخْتَرِ|اخْتَارِي} الْعِبَارَاتِ الَّتِي تَدُلُّ عَلَى الزَّمَانِ فِي النَّصِّ.',
-      answer: 'عِبَارَاتُ الزَّمَانِ: فِي صَبَاحِ يَوْمٍ دِرَاسِيٍّ نَشِيطٍ، ثُمَّ، قَبْلَ النَّشَاطِ التَّالِي.',
-      options: [{ t: 'فِي صَبَاحِ يَوْمٍ دِرَاسِيٍّ نَشِيطٍ', ok: true }, { t: 'بِصَوْتٍ وَاحِدٍ' }, { t: 'ثُمَّ', ok: true }, { t: 'بِسُرُورٍ' }, { t: 'قَبْلَ النَّشَاطِ التَّالِي', ok: true }, { t: 'عَلَى الْمَجْمُوعَاتِ' }] },
+    { id: 'hx3', station: 'challenge', speaker: 'reem', type: 'choose', skill: 'time', indicator: 'time', hintScene: 0, textOnly: true,
+      prompt: '{اخْتَرِ|اخْتَارِي} الْعِبَارَةَ الَّتِي تَدُلُّ عَلَى الزَّمَانِ فِي النَّصِّ.',
+      answer: 'عِبَارَةُ الزَّمَانِ: فِي صَبَاحِ يَوْمٍ دِرَاسِيٍّ نَشِيطٍ.',
+      options: [{ t: 'فِي صَبَاحِ يَوْمٍ دِرَاسِيٍّ نَشِيطٍ', ok: true }, { t: 'بِصَوْتٍ وَاحِدٍ' }, { t: 'بِسُرُورٍ' }, { t: 'عَلَى الْمَجْمُوعَاتِ' }] },
     { id: 'hx4', station: 'challenge', speaker: 'hamad', type: 'multi', skill: 'details', indicator: null, hintScene: [1, 2],
       prompt: '{اخْتَرِ|اخْتَارِي} الْأَعْمَالَ الَّتِي قَامَ بِهَا حَمَدٌ فِي النَّصِّ.',
       answer: 'حَمَلَ حَمَدٌ لَوْحَةَ الْحُرُوفِ مَعَ يُوسُفَ، وَوَزَّعَ أَقْلَامَ التَّلْوِينِ، وَتَأَكَّدَ مِنْ نَظَافَةِ الطَّاوِلَاتِ. وَلَمْ يُصَحِّحِ الدَّفَاتِرَ، وَلَمْ يَسْقِ النَّبَاتَاتِ.',
@@ -3981,7 +4060,7 @@ const MOSAID_LESSON = {
    والأم اسمها عائشة، والمكان صريح «في المطبخ»، والعسل قبل السكب، والخاتمة «عصيرك لذيذ ومفيد».
    ========================================================================== */
 const ASIR_LESSON = {
-  id: 'asir', version: 3, forceFrom: 3, builtin: true, published: true, order: 3.5,
+  id: 'asir', version: 4, forceFrom: 4, builtin: true, published: true, order: 3.5,
   title: 'الاستماع والتحدث: مريم والعصير الطازج',
   short: 'مريم والعصير الطازج',
   source: 'الوحدة الثالثة: صحتي — النص الثاني',
@@ -3989,9 +4068,9 @@ const ASIR_LESSON = {
   skills: ['الاستماع', 'الفهم', 'التحدث'],
   outcomes: [
     'يتعرّف شخصيات النص المسموع ويسمّيها: مريم، والأم عائشة، والأب.',
-    'يحدد الأماكن (العمل، والمطبخ)، والعبارة الدالة على الزمان.',
-    'يجيب عن الأسئلة المباشرة، ويميّز الجملة الصحيحة من الخطأ.',
-    'يختار المعنى العام للنص: مساعدة الأم في إعداد العصير بأمان.',
+    'يذكر مكان الأحداث (المطبخ)، ويحدّد العبارة الدالة على الزمان (ظهرًا).',
+    'يجيب عن الأسئلة المباشرة: متى عاد والد مريم من العمل؟ من ساعدت مريم؟ ماذا أضافت إلى العصير؟ بماذا زُيّنت الأكواب؟',
+    'يختار المعنى العام للنص: التعاون مع الأم في إعداد عصير طازج ومفيد.',
     'يصف الشخصيات ويعبّر عن مشاعره نحوها بجمل خبرية بالفصحى.',
     'يعيد سرد الأحداث بالترتيب، ويقترح طرقًا آمنة للمساعدة في المطبخ (الربط بالحياة).',
   ],
@@ -4017,10 +4096,10 @@ const ASIR_LESSON = {
     ] },
   ],
   events: [
-    { id: 'e1', label: 'عودة الأب من العمل ورغبة مريم في مساعدة أمها', keys: ['عاد', 'العمل', 'ظهرا', 'ارادت'] },
-    { id: 'e2', label: 'تقطيع الأم البرتقال في المطبخ وعصر مريم له بإشرافها', keys: ['قطعت', 'السكين', 'عصر', 'العصاره', 'اشراف', 'المطبخ'] },
-    { id: 'e3', label: 'إضافة العسل وسكب العصير وتزيين الأكواب', keys: ['العسل', 'سكب', 'اكواب', 'زين', 'شرائح'] },
-    { id: 'e4', label: 'فرح الأب وشكره لمريم: عصيرك لذيذ ومفيد', keys: ['شكرا', 'شكر', 'لذيذ', 'مفيد'] },
+    { id: 'e1', label: 'عودة الأب من العمل ظهرًا ورغبة مريم في مساعدة أمها', keys: ['عاد', 'العمل', 'ظهرا', 'ارادت', 'مساعده'] },
+    { id: 'e2', label: 'عصر مريم البرتقال بإشراف أمها', keys: ['قطعت', 'السكين', 'عصر', 'عصرت', 'العصاره', 'اشراف', 'المطبخ'] },
+    { id: 'e3', label: 'إضافة العسل وسكب العصير في الأكواب', keys: ['العسل', 'سكب', 'سكبت', 'اكواب', 'الاكواب', 'كوب', 'الكوب'] },
+    { id: 'e4', label: 'تزيين الأكواب بشرائح البرتقال', keys: ['زين', 'زينت', 'زينته', 'زينتها', 'شرائح'] },
   ],
   activities: [
     // محطة الفهم — أسئلة الكتاب: الاختيار (j4، j5، j6)، وعلامة الصح (j7)، مع الشخصيات والمكانين والمعنى العام
@@ -4032,7 +4111,7 @@ const ASIR_LESSON = {
       prompt: 'مَنْ شَخْصِيَّاتُ النَّصِّ؟ {اخْتَرْ|اخْتَارِي} كُلَّ شَخْصِيَّةٍ {سَمِعْتَ|سَمِعْتِ} عَنْهَا.',
       answer: 'شَخْصِيَّاتُ النَّصِّ: مَرْيَمُ، وَأُمُّهَا عَائِشَةُ، وَوَالِدُهَا.',
       options: [{ img: 'book:jc_reem', t: 'مَرْيَمُ', ok: true }, { img: 'book:kc_hamad', t: 'حَمَدٌ' }, { img: 'book:jc_mother', t: 'الْأُمُّ عَائِشَةُ', ok: true }, { img: 'book:c_grandpa_tight', t: 'الْجَدُّ' }, { img: 'book:jc_father', t: 'الْأَبُ', ok: true }, { img: 'book:c_arnoub', t: 'أَرْنُوبٌ' }] },
-    { id: 'j3', station: 'understand', speaker: 'reem', type: 'choose', skill: 'place', indicator: 'places', hintScene: 0,
+    { id: 'j3', station: 'understand', speaker: 'reem', type: 'choose', skill: 'place', indicator: null, hintScene: 0,
       prompt: 'مِنْ أَيْنَ عَادَ وَالِدُ مَرْيَمَ؟',
       answer: 'عَادَ وَالِدُ مَرْيَمَ مِنَ الْعَمَلِ.',
       options: [{ art: 'office', t: 'مِنَ الْعَمَلِ', ok: true }, { art: 'souq', t: 'مِنَ السُّوقِ' }, { art: 'airport', t: 'مِنَ الْمَطَارِ' }, { art: 'garden', t: 'مِنَ الْحَدِيقَةِ' }] },
@@ -4040,7 +4119,11 @@ const ASIR_LESSON = {
       prompt: 'أَيْنَ عَصَرَتْ مَرْيَمُ الْبُرْتُقَالَ؟',
       answer: 'عَصَرَتْ مَرْيَمُ الْبُرْتُقَالَ فِي الْمَطْبَخِ.',
       options: [{ art: 'kitchen', t: 'فِي الْمَطْبَخِ', ok: true }, { art: 'classroom', t: 'فِي الصَّفِّ' }, { art: 'garden', t: 'فِي الْحَدِيقَةِ' }] },
-    { id: 'j4', station: 'understand', speaker: 'hamad', type: 'choose', skill: 'details', indicator: 'direct', hintScene: 1,
+    { id: 'j11', station: 'understand', speaker: 'hamad', type: 'choose', skill: 'characters', indicator: 'direct', hintScene: 0,
+      prompt: 'مَنْ سَاعَدَتْ مَرْيَمُ؟',
+      answer: 'أَرَادَتْ مَرْيَمُ أَنْ تُسَاعِدَ أُمَّهَا عَائِشَةَ فِي إِعْدَادِ الْعَصِيرِ.',
+      options: [{ img: 'book:jc_mother', t: 'أُمَّهَا عَائِشَةَ', ok: true }, { img: 'book:jc_father', t: 'أَبَاهَا' }, { img: 'book:c_grandpa_tight', t: 'جَدَّهَا' }] },
+    { id: 'j4', station: 'understand', speaker: 'hamad', type: 'choose', skill: 'details', indicator: null, hintScene: 1,
       prompt: '{أَكْمِلْ|أَكْمِلِي}: «سَاعَدَتْ مَرْيَمُ أُمَّهَا فِي...»',
       answer: 'سَاعَدَتْ مَرْيَمُ أُمَّهَا فِي عَصْرِ الْبُرْتُقَالِ؛ فَعَصَرَتْهُ بِإِشْرَافِهَا.',
       options: [{ art: 'juicer', t: 'عَصْرِ الْبُرْتُقَالِ', ok: true }, { art: 'cutorange', t: 'تَقْطِيعِ الْبُرْتُقَالِ' }, { art: 'dishes', t: 'غَسْلِ الْأَطْبَاقِ' }] },
@@ -4052,18 +4135,18 @@ const ASIR_LESSON = {
       prompt: '{أَكْمِلْ|أَكْمِلِي}: «زَيَّنَتْ مَرْيَمُ الْأَكْوَابَ بِـ...»',
       answer: 'زَيَّنَتْ مَرْيَمُ الْأَكْوَابَ بِشَرَائِحِ الْبُرْتُقَالِ.',
       options: [{ art: 'mint', t: 'أَوْرَاقِ النَّعْنَاعِ' }, { art: 'orangeslices', t: 'شَرَائِحِ الْبُرْتُقَالِ', ok: true }, { art: 'strawberry', t: 'حَبَّاتِ الْفَرَاوِلَةِ' }] },
-    { id: 'j7', station: 'understand', speaker: 'reem', type: 'multi', skill: 'details', indicator: 'direct', hintScene: [0, 1], textOnly: true,
+    { id: 'j7', station: 'understand', speaker: 'reem', type: 'multi', skill: 'details', indicator: null, hintScene: [0, 1], textOnly: true,
       prompt: '{ضَعْ|ضَعِي} عَلَامَةَ (صَحّ) أَمَامَ كُلِّ جُمْلَةٍ صَحِيحَةٍ.',
       answer: 'الْجُمْلَتَانِ الصَّحِيحَتَانِ: «قَطَّعَتِ الْأُمُّ الْبُرْتُقَالَ بِالسِّكِّينِ»، وَ«عَصَرَتْ مَرْيَمُ الْبُرْتُقَالَ بِإِشْرَافِ أُمِّهَا». أَمَّا «أَعَدَّتْ مَرْيَمُ الْعَصِيرَ لِأَخِيهَا الصَّغِيرِ» فَخَطَأٌ؛ لِأَنَّهَا أَعَدَّتْهُ لِوَالِدِهَا.',
       options: [{ t: 'قَطَّعَتِ الْأُمُّ الْبُرْتُقَالَ بِالسِّكِّينِ.', ok: true }, { t: 'عَصَرَتْ مَرْيَمُ الْبُرْتُقَالَ بِإِشْرَافِ أُمِّهَا.', ok: true }, { t: 'أَعَدَّتْ مَرْيَمُ الْعَصِيرَ لِأَخِيهَا الصَّغِيرِ.' }] },
-    { id: 'j8', station: 'understand', speaker: 'hamad', type: 'choose', skill: 'details', indicator: 'direct', hintScene: 0,
+    { id: 'j8', station: 'understand', speaker: 'hamad', type: 'choose', skill: 'details', indicator: null, hintScene: 0,
       prompt: 'لِمَنْ أَعَدَّتْ مَرْيَمُ الْعَصِيرَ؟',
       answer: 'أَعَدَّتْ مَرْيَمُ الْعَصِيرَ لِوَالِدِهَا حِينَ عَادَ مِنَ الْعَمَلِ.',
       options: [{ img: 'book:kc_hamad', t: 'لِأَخِيهَا' }, { img: 'book:jc_father', t: 'لِوَالِدِهَا', ok: true }, { img: 'book:c_grandpa_tight', t: 'لِجَدِّهَا' }] },
     { id: 'j9', station: 'understand', speaker: 'reem', type: 'choose', skill: 'meaning', indicator: 'meaning', hintScene: [1, 3], textOnly: true,
       prompt: 'عَمَّ يَتَحَدَّثُ النَّصُّ الْمَسْمُوعُ؟',
-      answer: 'يَتَحَدَّثُ النَّصُّ عَنْ مَرْيَمَ الَّتِي سَاعَدَتْ أُمَّهَا فِي إِعْدَادِ عَصِيرٍ لَذِيذٍ وَمُفِيدٍ لِوَالِدِهَا بِأَمَانٍ، فَفَرِحَ وَشَكَرَهَا.',
-      options: [{ t: 'عَنْ مَرْيَمَ الَّتِي سَاعَدَتْ أُمَّهَا فِي إِعْدَادِ عَصِيرِ الْبُرْتُقَالِ لِوَالِدِهَا.', ok: true }, { t: 'عَنْ مَرْيَمَ الَّتِي ذَهَبَتْ إِلَى السُّوقِ لِشِرَاءِ الْبُرْتُقَالِ.' }, { t: 'عَنِ الْأَبِ الَّذِي أَعَدَّ الْعَصِيرَ وَحْدَهُ.' }] },
+      answer: 'يَتَحَدَّثُ النَّصُّ عَنِ التَّعَاوُنِ مَعَ الْأُمِّ فِي إِعْدَادِ عَصِيرٍ طَازَجٍ وَمُفِيدٍ.',
+      options: [{ t: 'عَنِ التَّعَاوُنِ مَعَ الْأُمِّ فِي إِعْدَادِ عَصِيرٍ طَازَجٍ وَمُفِيدٍ.', ok: true }, { t: 'عَنْ مَرْيَمَ الَّتِي ذَهَبَتْ إِلَى السُّوقِ لِشِرَاءِ الْبُرْتُقَالِ.' }, { t: 'عَنِ الْأَبِ الَّذِي أَعَدَّ الْعَصِيرَ وَحْدَهُ.' }] },
     // محطة التحدي
     { id: 'jx1', station: 'challenge', speaker: 'reem', type: 'order', skill: 'sequence', indicator: null,
       prompt: '{رَتِّبِ|رَتِّبِي} الصُّوَرَ بِحَسَبِ أَحْدَاثِ النَّصِّ: {اضْغَطْ|اضْغَطِي} عَلَى الصُّوَرِ بِالتَّرْتِيبِ.',
@@ -4073,7 +4156,7 @@ const ASIR_LESSON = {
       prompt: 'مَنْ قَالَ: «شُكْرًا لَكِ يَا مَرْيَمُ! عَصِيرُكِ لَذِيذٌ وَمُفِيدٌ»؟',
       answer: 'قَالَهُ وَالِدُ مَرْيَمَ حِينَ فَرِحَ بِالْعَصِيرِ.',
       options: [{ img: 'book:jc_mother', t: 'الْأُمُّ عَائِشَةُ' }, { img: 'book:jc_father', t: 'الْأَبُ', ok: true }, { img: 'book:kc_hamad', t: 'حَمَدٌ' }] },
-    { id: 'jx3', station: 'challenge', speaker: 'reem', type: 'choose', skill: 'time', indicator: 'time', hintScene: 0,
+    { id: 'jx3', station: 'challenge', speaker: 'reem', type: 'choose', skill: 'time', indicator: 'time', also: 'direct', hintScene: 0,
       prompt: 'مَتَى عَادَ وَالِدُ مَرْيَمَ مِنَ الْعَمَلِ؟',
       answer: 'عَادَ وَالِدُ مَرْيَمَ مِنَ الْعَمَلِ ظُهْرًا.',
       options: [{ art: 'morning', t: 'صَبَاحًا' }, { art: 'noon', t: 'ظُهْرًا', ok: true }, { art: 'night', t: 'لَيْلًا' }] },
@@ -4147,7 +4230,7 @@ const ASIR_LESSON = {
     // سؤال الكتاب الشفوي (الربط بالحياة)
     { id: 'js11', station: 'speak', level: 3, type: 'opinion', speaker: 'reem', indicators: ['opinion', 'msa'], imgs: ['book:j_p2'],
       prompt: 'كَيْفَ {تُسَاعِدُ أُمَّكَ|تُسَاعِدِينَ أُمَّكِ} فِي الْمَطْبَخِ بِطَرِيقَةٍ آمِنَةٍ؟ وَلِمَاذَا؟',
-      keywords: ['اساعد', 'امي', 'اغسل', 'اعصر', 'اسكب', 'ارتب', 'اشراف', 'السكين', 'اترك', 'خطره', 'امنه', 'يجب', 'لان'], starters: ['أُسَاعِدُ أُمِّي فِي...', 'وَأَرَى أَنَّهُ يَجِبُ...', '...لِأَنَّ...'],
+      keywords: ['اساعد', 'امي', 'اغسل', 'اعصر', 'اسكب', 'ارتب', 'اشراف', 'السكين', 'اترك', 'خطره', 'امنه', 'يجب', 'لان', 'نساعد', 'امهاتنا', 'العصائر', 'العصير', 'طازج', 'صحي', 'الصحيه', 'مفيد', 'الجسم'], starters: ['أُسَاعِدُ أُمِّي فِي...', 'وَأَرَى أَنَّهُ يَجِبُ...', '...لِأَنَّ...'],
       wordBank: ['أُسَاعِدُ', 'بِإِشْرَافِ أُمِّي', 'أَتْرُكُ السِّكِّينَ', 'خَطِرَةٌ', 'يَجِبُ'], model: 'أُسَاعِدُ أُمِّي فِي عَصْرِ الْبُرْتُقَالِ وَسَكْبِ الْعَصِيرِ بِإِشْرَافِهَا، وَأَرَى أَنَّهُ يَجِبُ أَنْ أَتْرُكَ السِّكِّينَ لَهَا؛ لِأَنَّهَا حَادَّةٌ وَخَطِرَةٌ.', expect: 2 },
     { id: 'js12', station: 'speak', level: 4, type: 'retell', speaker: 'hamad', indicators: ['retell', 'msa'], imgs: ['book:j_p1', 'book:j_p2', 'book:j_p3', 'book:j_p4'],
       prompt: '{أَعِدْ|أَعِيدِي} سَرْدَ النَّصِّ بِالتَّرْتِيبِ: مَاذَا حَدَثَ أَوَّلًا؟ ثُمَّ مَاذَا حَدَثَ بَعْدَ ذَلِكَ؟',
@@ -4190,66 +4273,82 @@ const OBS_SCALE = {
   listening: {
     title: 'بطاقة الملاحظة في مهارة الاستماع', short: 'ملاحظة الاستماع',
     items: [
-      { id: 'chars', rule: 'count', name: 'ذكر أسماء الشخصيات.', short: 'أسماء الشخصيات', unit: 'شخصية', levels: {
-        3: '{يذكر|تذكر} جميع الشخصيات.',
-        2: '{يذكر|تذكر} شخصية واحدة أو شخصيتين إذا كان العدد 5 فأقل، أو 3 شخصيات إذا زاد العدد على 5 شخصيات.',
-        1: '{يذكر|تذكر} أقل من الحد المطلوب للمستوى المتوسط.' } },
-      { id: 'places', rule: 'count', name: 'ذكر أسماء الأماكن.', short: 'أسماء الأماكن', unit: 'مكان', levels: {
-        3: '{يذكر|تذكر} جميع الأماكن.',
-        2: '{يذكر|تذكر} مكانًا واحدًا أو مكانين إذا كان العدد 5 فأقل، أو 3 أماكن إذا زاد العدد على 5 أماكن.',
-        1: '{يذكر|تذكر} أقل من الحد المطلوب للمستوى المتوسط.' } },
-      { id: 'time', rule: 'count', name: 'تحديد عبارات دالة على الزمان.', short: 'عبارات الزمان', unit: 'عبارة', levels: {
-        3: '{يحدد|تحدد} جميع العبارات الدالة.',
-        2: '{يحدد|تحدد} عبارة واحدة أو عبارتين إذا كان العدد 5 فأقل، أو 3 عبارات إذا زاد العدد على 5 عبارات.',
-        1: '{يحدد|تحدد} أقل من الحد المطلوب للمستوى المتوسط.' } },
-      { id: 'direct', rule: 'questions', name: 'الإجابة عن الأسئلة المباشرة.', short: 'الأسئلة المباشرة', levels: {
+      { id: 'chars', rule: 'count', name: 'ذكر أسماء الشخصيات.', short: 'أسماء الشخصيات', unit: 'شخصية',
+        goal: 'أن {يذكر الطالب|تذكر الطالبة} أسماء الشخصيات في النص المسموع.', levels: {
+        3: '{يذكر|تذكر} أسماء جميع الشخصيات.',
+        2: '{ينسى|تنسى} اسم شخصية واحدة.',
+        1: '{ينسى|تنسى} اسم شخصيتين أو أكثر رغم تقديم المساعدة وإعادة التوجيه من قِبَل المعلمة.' } },
+      { id: 'places', rule: 'count', name: 'ذكر أسماء الأماكن.', short: 'أسماء الأماكن', unit: 'مكان',
+        goal: 'أن {يذكر الطالب|تذكر الطالبة} أسماء الأماكن في النص المسموع.', levels: {
+        3: '{يذكر|تذكر} أسماء جميع الأماكن.',
+        2: '{ينسى|تنسى} اسم مكان واحد، أو {يذكر|تذكر} تفاصيل المكان دون ذكر اسمه.',
+        1: '{ينسى|تنسى} اسم مكانين أو أكثر رغم تقديم المساعدة وإعادة التوجيه من قِبَل المعلمة.' } },
+      { id: 'time', rule: 'count', name: 'تحديد عبارات دالة على الزمان.', short: 'عبارات الزمان', unit: 'عبارة',
+        goal: 'أن {يحدد الطالب|تحدد الطالبة} عبارات دالة على الزمان في النص المسموع.', levels: {
+        3: '{يحدد|تحدد} جميع العبارات الدالة على الزمان.',
+        2: '{ينسى|تنسى} تحديد عبارة واحدة دالة على الزمان.',
+        1: '{ينسى|تنسى} تحديد عبارتين أو أكثر رغم تقديم المساعدة وإعادة التوجيه من قِبَل المعلمة.' } },
+      { id: 'direct', rule: 'questions', name: 'الإجابة عن الأسئلة المباشرة.', short: 'الأسئلة المباشرة',
+        goal: 'أن {يجيب الطالب|تجيب الطالبة} عن الأسئلة المباشرة المرتبطة بالنص المسموع.', levels: {
         3: '{يجيب|تجيب} إجابة صحيحة عن 4 أو 5 أسئلة من أصل 5 أسئلة.',
         2: '{يجيب|تجيب} إجابة صحيحة عن 3 من 5 أسئلة.',
         1: '{يجيب|تجيب} إجابة صحيحة عن سؤالين أو أقل من أصل 5 أسئلة.' } },
-      { id: 'meaning', rule: 'support', name: 'اختيار المعنى العام للنص.', short: 'المعنى العام', levels: {
+      { id: 'meaning', rule: 'support', name: 'اختيار المعنى العام للنص.', short: 'المعنى العام',
+        goal: 'أن {يختار الطالب|تختار الطالبة} المعنى العام للنص المسموع من بين الخيارات التي {يعرضها المعلم|تعرضها المعلمة}.', levels: {
         3: '{يختار|تختار} الإجابة الصحيحة من بين الخيارات دون مساعدة.',
-        2: '{يختار|تختار} الإجابة الصحيحة بعد تلميح أو إعادة توجيه.',
-        1: '{يختار|تختار} إجابة غير صحيحة رغم المساعدة أو إعادة التوجيه.' } },
+        2: '{يختار|تختار} الإجابة الصحيحة بعد إعادة التوجيه من قِبَل المعلمة.',
+        1: '{يختار|تختار} إجابة غير صحيحة بعد إعادة التوجيه من قِبَل المعلمة.' } },
     ],
   },
   speaking: {
     title: 'بطاقة الملاحظة في مهارة التحدث', short: 'ملاحظة التحدث',
     items: [
-      { id: 'msa', name: 'التحدث باللغة العربية الفصحى {مستخدمًا|مستخدمةً} جملًا خبرية.', short: 'جمل خبرية بالفصحى', levels: {
+      { id: 'msa', name: 'التحدث باللغة العربية الفصحى {مستخدمًا|مستخدمةً} جملًا خبرية.', short: 'جمل خبرية بالفصحى',
+        goal: 'أن {يتحدث الطالب|تتحدث الطالبة} باللغة العربية الفصحى {مستخدمًا|مستخدمةً} جملًا خبرية.', levels: {
         3: '{يكوّن|تكوّن} جملًا خبرية صحيحة ومكتملة باللغة العربية الفصحى بصورة مستقلة.',
-        2: '{يكوّن|تكوّن} جملة أو جملتين مفهومتين مع خطأ لغوي أو حاجة إلى تلميح.',
-        1: '{يعجز|تعجز} عن تكوين جملة مفهومة حتى مع المساعدة.' } },
-      { id: 'describe', name: 'وصف مظهر الشخصيات.', short: 'وصف الشخصيات', levels: {
-        3: '{يذكر|تذكر} صفتين أو أكثر مناسبتين للشخصية.',
-        2: '{يذكر|تذكر} صفة واحدة مناسبة.',
-        1: 'لا {يتمكن|تتمكن} من ذكر صفة مناسبة حتى مع المساعدة.' } },
-      { id: 'feelings', name: 'التعبير عن المشاعر إزاء الشخصيات.', short: 'التعبير عن المشاعر', levels: {
+        2: '{يكوّن|تكوّن} جملة أو جملتين مفهومتين مع وجود خطأ لغوي أو حاجة إلى تلميح.',
+        1: '{يعجز|تعجز} عن تكوين جملة مفهومة حتى مع تقديم المساعدة.' } },
+      { id: 'describe', name: 'وصف مظهر الشخصيات.', short: 'وصف الشخصيات',
+        goal: 'أن {يصف الطالب|تصف الطالبة} مظهر الشخصيات {مستعينًا|مستعينةً} بالصور والرسوم.', levels: {
+        3: '{يذكر|تذكر} صفتين أو أكثر للشخصية، مثل لون الشعر أو الملابس أو الطول.',
+        2: '{يذكر|تذكر} صفة واحدة مناسبة للشخصية.',
+        1: 'لا {يتمكن|تتمكن} من ذكر صفة مناسبة حتى مع تقديم المساعدة.' } },
+      { id: 'feelings', name: 'التعبير عن المشاعر إزاء الشخصيات.', short: 'التعبير عن المشاعر',
+        goal: 'أن {يعبّر الطالب عن مشاعره|تعبّر الطالبة عن مشاعرها} إزاء الشخصيات بناءً على أفعالها في النص المسموع.', levels: {
         3: '{يسمّي|تسمّي} الشعور {ويربطه|وتربطه} بسبب مناسب من أفعال الشخصية.',
         2: '{يسمّي|تسمّي} الشعور دون توضيح السبب، أو {يحتاج|تحتاج} إلى تلميح.',
         1: '{يعجز|تعجز} عن تحديد الشعور المناسب، أو {يربطه|تربطه} بسبب غير صحيح.' } },
-      { id: 'retell', name: 'إعادة سرد أحداث متتابعة.', short: 'سرد الأحداث', levels: {
+      { id: 'retell', name: 'إعادة سرد أحداث متتابعة.', short: 'سرد الأحداث',
+        goal: 'أن {يعيد الطالب|تعيد الطالبة} سرد أحداث متتابعة في النص المسموع بدقة ووضوح.', levels: {
         3: '{يعيد|تعيد} سرد جميع الأحداث بترتيب صحيح ومترابط.',
         2: '{يعيد|تعيد} سرد حدثين أو 3 أحداث بترتيب صحيح ومترابط.',
         1: '{يعيد|تعيد} سرد حدث واحد أو أحداث غير مترابطة.' } },
-      { id: 'opinion', name: 'تقديم مقترح أو رأي متعلق بأحداث النص.', short: 'الرأي والمقترح', levels: {
+      { id: 'opinion', name: 'تقديم مقترح أو رأي متعلق بأحداث النص.', short: 'الرأي والمقترح',
+        goal: 'أن {يقدّم الطالب|تقدّم الطالبة} مقترحًا أو رأيًا متعلقًا بأحداث النص المسموع.', levels: {
         3: '{يقدّم|تقدّم} رأيًا أو مقترحًا واضحًا ومرتبطًا بالأحداث مع توضيح سبب مناسب.',
-        2: '{يقدّم|تقدّم} رأيًا أو مقترحًا مرتبطًا بالأحداث دون توضيح السبب، أو بعد تلميح.',
-        1: '{يقدّم|تقدّم} رأيًا غير مرتبط بالأحداث، أو {يعجز|تعجز} عن تقديمه.' } },
+        2: '{يقدّم|تقدّم} رأيًا أو مقترحًا مرتبطًا بالأحداث دون توضيح السبب.',
+        1: '{يقدّم|تقدّم} رأيًا أو مقترحًا غير مرتبط بالأحداث.' } },
     ],
   },
 };
-/* تعليمات تطبيق البطاقة (تظهر للمعلمة قبل التعبئة وفي الدليل والنسخة المطبوعة) */
+/* ضمن أدوات البحث التربوي (يُطبع في رأس بطاقة الطالب كما في الاستمارة المعتمدة) */
+const OBS_RESEARCH = 'ضمن أدوات البحث التربوي: أثر التدريس المتمايز المدعوم بمحتوى تفاعلي قائم على الذكاء الاصطناعي في تنمية مهارتي الاستماع والتحدث لدى طالبات الصف الأول الابتدائي في دولة قطر.';
+/* تعليمات الاستمارة كما وردت فيها (تُطبع تحت العنوان في بطاقة الطالب) */
+const OBS_NOTE = 'تلاحظ الباحثة أداء {الطالب|الطالبة} أثناء الاستماع إلى النص المسموع، وأثناء {تفاعله|تفاعلها} مع الأسئلة والتعليمات المرتبطة به، حيث تحدد درجة واحدة لكل مؤشر بوضع علامة (√) وفق مستوى الأداء الظاهر.';
+/* تعليمات تطبيق البطاقة (تظهر للمعلمة قبل التعبئة وفي الدليل والنسخة المطبوعة)؛ الصيغة {مذكر|مؤنث} بحسب جنس الطالب أو الفصل */
 const OBS_GUIDE = {
   listening: [
-    'تُطبَّق البطاقة بعد استماع الطلاب إلى النص، وتُلاحظ المؤشرات أثناء النقاش الشفهي أو من أنشطة محطة الفهم.',
-    'في مؤشرات الشخصيات والأماكن وعبارات الزمان يُعدّ ما في النص: «جيد» لمن يذكرها جميعًا، و«متوسط» لمن يذكر واحدًا أو اثنين إذا كان العدد 5 فأقل، أو 3 إذا زاد العدد على 5.',
-    'الأسئلة المباشرة خمسة أسئلة: 4 أو 5 إجابات صحيحة «جيد»، و3 «متوسط»، وسؤالان فأقل «يحتاج إلى دعم».',
-    'في المعنى العام يُحتسب أول اختيار: الصحيح دون مساعدة «جيد»، والصحيح بعد تلميح أو إعادة توجيه «متوسط».',
+    'تلاحظ المعلمة أداء {الطالب|الطالبة} أثناء الاستماع إلى النص المسموع، وأثناء {تفاعله|تفاعلها} مع الأسئلة والتعليمات المرتبطة به، وتحدد درجة واحدة لكل مؤشر وفق مستوى الأداء الظاهر.',
+    'الشخصيات والأماكن وعبارات الزمان كما في حصر الاستجابات المتوقعة لكل نص: «جيد» لمن {يذكرها|تذكرها} جميعًا، و«متوسط» لمن {ينسى|تنسى} واحدًا فقط، و«يحتاج إلى دعم» لمن {ينسى|تنسى} اثنين أو أكثر رغم المساعدة وإعادة التوجيه.',
+    'الأسئلة المباشرة هي أسئلة حصر الاستجابات لكل نص، وتُحسب على مقياس خمسة أسئلة: 4 أو 5 إجابات صحيحة «جيد»، و3 «متوسط»، وسؤالان فأقل «يحتاج إلى دعم».',
+    'المعنى العام: الإجابة الصحيحة دون مساعدة «جيد»، والصحيحة بعد إعادة التوجيه «متوسط»، وغير الصحيحة بعد إعادة التوجيه «يحتاج إلى دعم».',
+    'تُقبل إجابة {الطالب|الطالبة} إذا كانت صحيحة ومرتبطة بالنص.',
   ],
   speaking: [
-    'تُطبَّق البطاقة على إجابات شفهية مباشرة أو على تسجيلات الطلاب في استوديو فصاحة.',
-    'يُلاحظ مؤشر «التحدث بالفصحى بجمل خبرية» في كل مهمة، وتُلاحظ بقية المؤشرات في المهام التي تستهدفها: الوصف، والمشاعر، والسرد، والرأي.',
-    'الحكم النهائي للمعلمة؛ ما تعرضه المنصة من مؤشرات آلية أدلة مساعدة قابلة للمراجعة.',
+    'تلاحظ المعلمة أداء {الطالب|الطالبة} في {إجاباته|إجاباتها} الشفهية أو في {تسجيلاته|تسجيلاتها} في استوديو فصاحة، وتحدد درجة واحدة لكل مؤشر في كل نص.',
+    'يُلاحظ مؤشر «التحدث بالفصحى بجمل خبرية» في كل مهمة، وتُلاحظ بقية المؤشرات في المهام التي تستهدفها: وصف المظهر بالاستعانة بالصور والرسوم، والمشاعر، والسرد، والرأي.',
+    'لا تذكر النصوص وصفًا شكليًّا تفصيليًّا للشخصيات، لذا يُستعان في مؤشر وصف المظهر بالصور المصاحبة لكل نص في المنصة.',
+    'الحكم النهائي للمعلمة؛ ما تعرضه المنصة من مستويات آلية أدلة مساعدة قابلة للمراجعة. وتُقبل إجابة {الطالب|الطالبة} إذا كانت صحيحة ومرتبطة بالنص.',
   ],
 };
 const scaleItem = (kind, id) => OBS_SCALE[kind].items.find((x) => x.id === id) || null;
@@ -5915,8 +6014,10 @@ function analyzeTranscript(text, task, lesson, acoustic) {
    لا يُقترح مستوى لمؤشر بلا نص مفرّغ، ولا يُقترح أصلًا لمؤشر لا تستهدفه المهمة.
    المؤشرات الصوتية (الاسترسال والتوقفات) أدلة داعمة للمعلمة فقط ولا تدخل في السلّم.
    ========================================================================== */
-const FEELING_WORDS = ['فرح', 'فرحت', 'فرحان', 'سعيد', 'سعيده', 'سعاده', 'سرور', 'مسرور', 'مسروره', 'حزن', 'حزين', 'حزينه', 'احب', 'احبه', 'احبها', 'احبهم', 'حب', 'الحب', 'فخر', 'الفخر', 'فخور', 'فخوره', 'اعجاب', 'الاعجاب', 'معجب', 'معجبه', 'اشتاق', 'اشتقت', 'شوق', 'الشوق', 'خوف', 'خائف', 'خائفه', 'قلق', 'غضب', 'ارتياح', 'شفقه', 'اشعر', 'شعرت', 'يشعر', 'تشعر', 'شعور', 'احترم', 'احترامي'];
-const REASON_WORDS = ['لان', 'لانه', 'لانها', 'لانهم', 'لانني', 'لاني', 'لانك', 'لاننا', 'بسبب', 'لكي', 'كي', 'حتي', 'عندما', 'حين', 'لذلك'];
+const FEELING_WORDS = ['فرح', 'فرحت', 'فرحان', 'سعيد', 'سعيده', 'سعاده', 'سرور', 'مسرور', 'مسروره', 'حزن', 'حزين', 'حزينه', 'احب', 'احبه', 'احبها', 'احبهم', 'حب', 'الحب', 'فخر', 'الفخر', 'فخور', 'فخوره', 'اعجاب', 'الاعجاب', 'معجب', 'معجبه', 'اشتاق', 'اشتقت', 'شوق', 'الشوق', 'خوف', 'خائف', 'خائفه', 'قلق', 'غضب', 'ارتياح', 'شفقه', 'اشعر', 'شعرت', 'يشعر', 'تشعر', 'شعور', 'احترم', 'احترامي', 'اعجب', 'اقدر'];
+const REASON_WORDS = ['لان', 'لانه', 'لانها', 'لانهم', 'لانني', 'لاني', 'لانك', 'لاننا', 'بسبب', 'لكي', 'كي', 'حتي', 'عندما', 'حين', 'لذلك', 'لذا', 'اجل'];
+/* تعليل المقترح بجملة حكم كما في حصر الاستجابات: «أقترح أن…، وأرى أن… مفيد/يساعد…» */
+const JUSTIFY_WORDS = ['اري', 'يساعد', 'تساعد', 'يساعده', 'يجعل', 'تجعل', 'مفيد', 'مفيده', 'مهم', 'مهمه', 'ينفع', 'تنفع'];
 const OPINION_WORDS = ['اري', 'اظن', 'اعتقد', 'رايي', 'راي', 'اقترح', 'اقتراحي', 'افضل', 'احب', 'يجب', 'ينبغي', 'اتمني', 'اتوقع', 'جميل', 'مفيد', 'رائع', 'صحيح', 'خطا', 'نعم', 'سافعل', 'ساخدم', 'اخدم'];
 const APPEARANCE_WORDS = ['ابيض', 'بيضاء', 'اسود', 'سوداء', 'احمر', 'حمراء', 'اخضر', 'خضراء', 'ازرق', 'زرقاء', 'اصفر', 'صفراء', 'بني', 'بنيه', 'برتقالي', 'وردي', 'ورديه', 'رمادي', 'رماديه', 'عنابي', 'عنابيه', 'طويل', 'طويله', 'قصير', 'قصيره', 'كبير', 'كبيره', 'صغير', 'صغيره', 'جميل', 'جميله', 'نحيف', 'مبتسم', 'مبتسمه', 'لحيه', 'نظاره', 'شريطه'];
 /** هل يرد في الكلمات أحد المفاتيح؟ (مطابقة الكلمة أو جذعها الخفيف أو بدايتها) */
@@ -5971,10 +6072,13 @@ function suggestIndicators(rec, task, lesson) {
       }
     } else if (id === 'opinion') {
       const o = wordHits(words, OPINION_WORDS);
-      lv = o.length && relevant && reasons.length ? 3 : (o.length || relevant) && T.words >= 3 ? 2 : 1;
+      // المقترح يُعلَّل بأداة سبب، أو بجملة حكم بعده: «أقترح أن…، وأرى أن… مفيد»
+      const sugg = wordHits(words, ['اقترح', 'اقتراحي']);
+      const just = reasons.length ? [] : sugg.length ? wordHits(words, JUSTIFY_WORDS) : [];
+      lv = o.length && relevant && (reasons.length || just.length) ? 3 : (o.length || relevant) && T.words >= 3 ? 2 : 1;
       basis.push(o.length ? `صيغ الرأي أو المقترح: ${o.join('، ')}.` : 'لم تُرصد صيغة رأي أو مقترح صريحة.');
       basis.push(relevant ? `مرتبط بالأحداث (${T.kwHits.length} من الكلمات الدالة المتوقعة).` : 'لم يتضح ارتباطه بأحداث النص.');
-      basis.push(reasons.length ? `ذُكر سبب: ${reasons.join('، ')}.` : 'لم يُذكر سبب.');
+      basis.push(reasons.length ? `ذُكر سبب: ${reasons.join('، ')}.` : just.length ? `عُلِّل المقترح بحكم: ${just.join('، ')}.` : 'لم يُذكر سبب.');
     }
     out[id] = { level: lv, basis, from: 'text' };
   }
@@ -5992,7 +6096,7 @@ const SPEAK_RECS = {
 const LISTEN_RECS = {
   chars: 'إعادة الاستماع إلى النص مع بطاقات الشخصيات المرقّمة، ثم تسمية كل شخصية.',
   places: 'الاستماع مع السؤال «أين؟» وتحديد الأماكن على صور المشاهد.',
-  time: 'تمييز كلمات الزمان (يوم الجمعة، ثم، بعد ذلك، عند…) أثناء الاستماع.',
+  time: 'تمييز عبارات الزمان في النص (في الصباح الباكر، في مساء يوم الجمعة، ظهرًا…) أثناء الاستماع.',
   direct: 'أسئلة مباشرة قصيرة (من؟ ماذا؟ أين؟ متى؟ لماذا؟) بعد كل مشهد.',
   meaning: 'سؤال «ماذا تعلّمنا من النص؟» بعد الاستماع، مع خيارين أو ثلاثة.',
 };
@@ -6439,7 +6543,7 @@ async function boot() {
   const start = location.hash.slice(1);
   const name = start && App.views[start] ? start : Auth.role === 'student' ? 'student-home' : Auth.role === 'teacher' ? 'teacher-dashboard' : 'home';
   await App.go(name, {}, { replace: true });
-  window.__fasaha = { App, Store, Auth, TTS, artSVG, analyzeSignal, analyzeTranscript, suggestIndicators, levelFromCount, levelFromQuestions, levelFromAvg, lessonListening, listeningStats, speakingStats, arCount, voiceKey, ttsPrepare, Voice, AudioBus, SFX, SFX_LABELS, Player, PhraseIndex, phraseId, measureLUFS, kWeightCoefs, wsolaStretch, speechRegions, analyzeVoiceBuffer, analyzeVoiceBlob, renderVoiceChain, clipWordTimes, voicePhrases, pilotPhrases, VoiceProviders, generateVoices, voiceScriptCSV, exportVoicePack, importVoicePack, AudioUnlock, VOICE_STYLE, decodeAudio, tashkeelComplete, tashkeelWord, tashkeelCheck, tashkeelReport, tashkeelIPA, tashkeelForSpeech, genderWords, PronLex: typeof PronLex !== 'undefined' ? PronLex : null, version: FASAHA_VERSION + '.0' };
+  window.__fasaha = { App, Store, Auth, TTS, artSVG, analyzeSignal, analyzeTranscript, suggestIndicators, levelFromCount, levelFromQuestions, levelFromAvg, lessonListening, lessonSpeaking, listeningStats, speakingStats, arCount, voiceKey, ttsPrepare, Voice, AudioBus, SFX, SFX_LABELS, Player, PhraseIndex, phraseId, measureLUFS, kWeightCoefs, wsolaStretch, speechRegions, analyzeVoiceBuffer, analyzeVoiceBlob, renderVoiceChain, clipWordTimes, voicePhrases, pilotPhrases, VoiceProviders, generateVoices, voiceScriptCSV, exportVoicePack, importVoicePack, AudioUnlock, VOICE_STYLE, decodeAudio, tashkeelComplete, tashkeelWord, tashkeelCheck, tashkeelReport, tashkeelIPA, tashkeelForSpeech, genderWords, PronLex: typeof PronLex !== 'undefined' ? PronLex : null, version: FASAHA_VERSION + '.0' };
 }
 document.addEventListener('DOMContentLoaded', () => boot().catch((e) => { console.error(e); document.body.innerHTML = '<p style="padding:24px;font-family:sans-serif">تعذّر تشغيل المنصة: ' + esc(e.message) + '</p>'; }));
 
@@ -7782,6 +7886,22 @@ function listenCardBlock(s, L) {
       <span class="sp" style="flex:1"></span><button class="btn sm primary" data-act="approve-listen" data-lesson="${L.id}" ${LL.measured ? '' : 'disabled'}>${icon('badgeCheck')}${LL.approved ? 'إعادة الاعتماد' : 'اعتماد البطاقة'}</button></div>
   </div>`;
 }
+/** بطاقة ملاحظة التحدث لطالب في نص: المستوى المقترح من التسجيلات المعتمدة، وتقدير المعلمة (درجة واحدة لكل مؤشر) واعتمادها */
+function speakCardBlock(s, L) {
+  const SS = lessonSpeaking(s.id, L.id), who = s.gender === 'f' ? 'الطالبة' : 'الطالب';
+  const evid = (r) => (!r.n ? 'لا يوجد تسجيل معتمد يستهدف هذا المؤشر بعد.' : r.n === 1 ? `من تقييم معتمد واحد: ${round1(r.avg)}` : `متوسط ${nCount(r.n, 'evalA')}: ${round1(r.avg)}`);
+  const table = html`<div class="table-wrap"><table class="t"><thead><tr><th>المؤشر</th><th>الدليل من التسجيلات المعتمدة</th><th>المستوى المقترح</th><th>تقدير المعلمة</th></tr></thead><tbody>
+      ${OBS_SCALE.speaking.items.map((it) => { const r = SS.ind[it.id], fv = SS.final[it.id]; return html`<tr><td><b>${it.short}</b></td><td class="muted" style="min-width:220px">${evid(r)}</td><td>${lvlChip(r.level, '—')}</td>
+        <td><select class="select" style="min-width:150px" data-change="sfinal" data-lesson="${L.id}" data-ind="${it.id}" aria-label="تقدير المعلمة: ${it.short}"><option value="">${r.level ? 'كما اقترحته المنصة' : 'لم يُقدَّر'}</option>${SCALE_LEVELS.map((l) => html`<option value="${l}" ${fv === l ? 'selected' : ''}>${LEVELS[l].name}</option>`)}</select></td></tr>`; })}
+    </tbody></table></div>
+    <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:8px"><span>مستوى التحدث في النص: ${lvlChip(SS.level, '—')}</span>${SS.partial && SS.measured ? html`<small class="faint">(مؤقت: ${SS.measured} من 5 مؤشرات)</small>` : ''}
+      <span class="sp" style="flex:1"></span><button class="btn sm" data-act="print-obs" data-lesson="${L.id}">${icon('print')}طباعة بطاقة الملاحظة</button>
+      <button class="btn sm primary" data-act="approve-speak" data-lesson="${L.id}" ${SS.measured ? '' : 'disabled'}>${icon('badgeCheck')}${SS.approved ? 'إعادة الاعتماد' : 'اعتماد البطاقة'}</button></div>`;
+  const head = html`<div class="card-h" style="margin-bottom:6px"><h4 style="margin:0;font-size:1rem;display:flex;gap:6px;align-items:center">${icon('mic')}${OBS_SCALE.speaking.title} — هذا النص</h4>
+      ${SS.approved ? html`<span class="chip green">${icon('badgeCheck')}اعتمدتها المعلمة ${fmtShort(SS.approvedAt)}</span>` : SS.measured ? html`<span class="chip gold">${icon('sparkles')}بانتظار اعتمادك</span>` : html`<span class="chip gray">لم تُقدَّر بعد</span>`}</div>`;
+  if (!SS.hasData) return html`<details class="lc-block" style="margin-top:10px"><summary style="cursor:pointer;font-weight:700">${icon('mic')}بطاقة ملاحظة التحدث لهذا النص: لا توجد تسجيلات بعد، ويمكنك تقديرها من ملاحظتك الصفية</summary><p class="help" style="margin:8px 0">درجة واحدة لكل مؤشر وفق مستوى الأداء الظاهر في إجابات ${who} الشفهية.</p>${table}</details>`;
+  return html`<div class="lc-block" style="margin-top:10px">${head}${table}</div>`;
+}
 App.views['teacher-student'] = {
   title: (p) => stuName(p.id), role: 'teacher', shell: 'teacher', nav: 'teacher-students',
   tab: 'overview',
@@ -7846,6 +7966,7 @@ App.views['teacher-student'] = {
         return html`<section class="card" style="margin-bottom:16px"><div class="card-h"><h3>${icon('book')}${L.title}</h3>
           <span style="display:flex;gap:6px;flex-wrap:wrap">${STATIONS.map((st) => html`<span class="chip ${p.stations[st.id] && p.stations[st.id].done ? 'green' : 'gray'}">${st.short}</span>`)}</span></div>
           ${listenCardBlock(s, L)}
+          ${speakCardBlock(s, L)}
           <details style="margin-top:10px"><summary style="cursor:pointer;font-weight:700">تفاصيل الأنشطة (${nCount(L.activities.length, 'activity')})</summary>
           <div class="table-wrap" style="margin-top:8px"><table class="t"><thead><tr><th>النشاط</th><th>مؤشر البطاقة</th><th class="num">المحاولات</th><th class="num">صحيح من الأولى</th><th class="num">النجوم</th></tr></thead><tbody>${rows.map((r) => html`<tr><td class="read" style="font-size:.98rem">${r[0]}</td><td>${r[1]}</td><td class="num">${r[2]}</td><td class="num">${r[3]}</td><td class="num">${r[4]}</td></tr>`)}</tbody></table></div></details>
           <p class="muted" style="margin-top:8px">مرات الاستماع إلى القصة: ${p.storyPlays || 0} · الشخصيات التي تعرّفها: ${p.seenChars.length} من ${L.characters.length}</p></section>`;
@@ -7887,6 +8008,13 @@ App.views['teacher-student'] = {
       await Store.setListen(sid, lid, { final });
       toast('حُفظ تقديرك لهذا المؤشر.', 'ok'); App.refresh();
     },
+    async sfinal(el) {
+      const sid = App.route.params.id, lid = el.dataset.lesson, SS = lessonSpeaking(sid, lid);
+      const final = Object.assign({}, SS.final);
+      if (el.value) final[el.dataset.ind] = Number(el.value); else delete final[el.dataset.ind];
+      await Store.setSpeak(sid, lid, { final });
+      toast('حُفظ تقديرك لهذا المؤشر.', 'ok'); App.refresh();
+    },
   },
   actions: {
     tab(el) { this.tab = el.dataset.t; App.refresh(); },
@@ -7906,6 +8034,13 @@ App.views['teacher-student'] = {
       await Store.logEvent('review', `اعتُمدت بطاقة ملاحظة الاستماع لـ${stuName(sid)} في «${L.short || L.title}»`, sid);
       toast('اعتُمدت بطاقة ملاحظة الاستماع لهذا الدرس.', 'ok'); App.refresh();
     },
+    async 'approve-speak'(el) {
+      const sid = App.route.params.id, L = Store.lesson(el.dataset.lesson);
+      await Store.setSpeak(sid, L.id, { approvedAt: Date.now() });
+      await Store.logEvent('review', `اعتُمدت بطاقة ملاحظة التحدث لـ${stuName(sid)} في «${L.short || L.title}»`, sid);
+      toast('اعتُمدت بطاقة ملاحظة التحدث لهذا النص.', 'ok'); App.refresh();
+    },
+    'print-obs'(el) { App.go('teacher-tools', { tool: 'obs-student', student: App.route.params.id, lesson: el.dataset.lesson }); },
     'new-intervention'() { App.go('teacher-tools', { form: 'intervention', student: App.route.params.id }); },
     'fill-card'(el) { App.go('teacher-plan', { tab: 'prepost', student: App.route.params.id, kind: el.dataset.kind, phase: el.dataset.phase }); },
   },
@@ -8418,10 +8553,10 @@ function obsModal(s, kind, phase, existing) {
   return openModal({
     title: `${card.title} — ${(OBS_PHASES.find((x) => x[0] === phase) || [0, phase])[1]}`, wide: true,
     body: html`<p><b>${s.name}</b> · ${kind === 'listening' ? 'تُلاحظ المؤشرات بعد الاستماع إلى النص أثناء النقاش الشفهي أو من أنشطة المنصة.' : 'تُلاحظ المؤشرات في إجابات شفهية مباشرة أو في تسجيلات الطالب.'}</p>
-      <ul class="scale-guide">${OBS_GUIDE[kind].map((t) => html`<li>${t}</li>`)}</ul>
+      <ul class="scale-guide">${OBS_GUIDE[kind].map((t) => html`<li>${gtext(t, g)}</li>`)}</ul>
       <div class="table-wrap"><table class="t scale-table"><thead><tr><th>المؤشر</th>${SCALE_LEVELS.map((l) => html`<th class="num">${LEVELS[l].name}<br>${l}</th>`)}</tr></thead><tbody>
         ${card.items.map((it) => html`<tr><td><b>${gtext(it.name, g)}</b>${auto[it.id] != null ? html`<small class="faint" style="display:block;margin-top:2px">من بيانات المنصة: ${LEVELS[levelFromAvg(auto[it.id])].name}</small>` : ''}</td>${SCALE_LEVELS.map((l) => html`<td class="pick ${sc[it.id] === l ? 'on' : ''}" data-i="${it.id}" data-l="${l}"><span>${l}</span><small>${gtext(it.levels[l], g)}</small></td>`)}</tr>`)}</tbody></table></div>
-      <div class="form-grid" style="margin-top:12px"><div class="field"><label for="ob-date">التاريخ</label><input id="ob-date" type="date" class="input" value="${new Date(cur ? cur.date : Date.now()).toISOString().slice(0, 10)}"></div><div class="field span-all"><label for="ob-notes">ملاحظات</label><textarea id="ob-notes" class="textarea" rows="2">${cur ? cur.notes || '' : ''}</textarea></div></div>
+      <div class="form-grid" style="margin-top:12px"><div class="field"><label for="ob-date">التاريخ</label><input id="ob-date" type="date" class="input" value="${new Date(cur ? cur.date : Date.now()).toISOString().slice(0, 10)}"></div><div class="field"><label for="ob-lesson">اسم النص</label><select id="ob-lesson" class="select"><option value="">—</option>${Store.data.lessons.slice().sort(by('order', 1)).map((x) => html`<option value="${x.id}" ${cur && cur.lessonId === x.id ? 'selected' : ''}>${x.short || x.title}</option>`)}</select></div><div class="field span-all"><label for="ob-notes">ملاحظات</label><textarea id="ob-notes" class="textarea" rows="2">${cur ? cur.notes || '' : ''}</textarea></div></div>
       <p class="help" id="ob-total"></p>`,
     onMount: (m) => {
       const upd = () => { const t = card.items.map((it) => sc[it.id]).filter((x) => x != null); $('#ob-total', m).textContent = t.length === card.items.length ? `المجموع: ${sum(t)} من ${OBS_MAX} — المستوى العام: ${LEVELS[levelFromAvg(avg(t))].name}` : `حُدّد مستوى ${t.length} من 5 مؤشرات`; };
@@ -8429,7 +8564,7 @@ function obsModal(s, kind, phase, existing) {
       upd();
     },
     actions: [{ label: 'حفظ البطاقة', icon: 'save', validate: () => { if (card.items.some((it) => sc[it.id] == null)) { toast('حدّدي مستوى جميع المؤشرات.', 'warn'); return false; } return true; },
-      value: (m) => { const vals = card.items.map((it) => sc[it.id]); return { id: cur ? cur.id : undefined, studentId: s.id, kind, phase, scale: 2, scores: Object.assign({}, sc), total: sum(vals), level: levelFromAvg(avg(vals)), notes: $('#ob-notes', m).value.trim(), date: new Date($('#ob-date', m).value || Date.now()).getTime() }; } }, { label: 'إلغاء', value: null }],
+      value: (m) => { const vals = card.items.map((it) => sc[it.id]); return { id: cur ? cur.id : undefined, studentId: s.id, kind, phase, scale: 2, scores: Object.assign({}, sc), total: sum(vals), level: levelFromAvg(avg(vals)), notes: $('#ob-notes', m).value.trim(), lessonId: $('#ob-lesson', m).value || null, date: new Date($('#ob-date', m).value || Date.now()).getTime() }; } }, { label: 'إلغاء', value: null }],
   }).then(async (v) => { if (v) { if (!v.id) delete v.id; await Store.saveObservation(v); toast('حُفظت البطاقة.', 'ok'); } return v; });
 }
 function prePostBlock(s) {
@@ -8554,7 +8689,7 @@ function formFieldsHTML(type, data = {}) {
 function obsPrintHTML(kind) {
   const card = OBS_SCALE[kind], students = Store.students(), g = classG(); // صيغة المؤنث إذا كان الفصل كله طالبات (كالبطاقة المعتمدة)
   return html`<div class="report-page">${rpHead(card.title, 'سلّم التقدير المعتمد: ثلاثة مستويات لكل مؤشر')}
-      <div class="rp-sec"><h2>تعليمات التطبيق</h2><ul>${OBS_GUIDE[kind].map((t) => html`<li>${t}</li>`)}</ul></div>
+      <div class="rp-sec"><h2>تعليمات التطبيق</h2><ul>${OBS_GUIDE[kind].map((t) => html`<li>${gtext(t, g)}</li>`)}</ul></div>
       <div class="rp-sec"><table class="t obs-print"><thead><tr><th style="width:24%">المؤشرات</th>${SCALE_LEVELS.map((l) => html`<th>${LEVELS[l].name} (${l})</th>`)}</tr></thead><tbody>
         ${card.items.map((it, i) => html`<tr><td><b>${i + 1}. ${gtext(it.name, 'm')}</b></td>${SCALE_LEVELS.map((l) => html`<td>${gtext(it.levels[l], g)}</td>`)}</tr>`)}</tbody></table></div>
       ${rpFoot(card.title)}</div>
@@ -8564,6 +8699,25 @@ function obsPrintHTML(kind) {
         ${(students.length ? students.map((s) => s.name) : Array.from({ length: 12 }, () => '')).map((n) => html`<tr><td>${n}</td>${card.items.map(() => html`<td></td>`)}<td></td><td></td></tr>`)}</tbody></table>
       <p class="help" style="margin-top:8px">المستوى العام: متوسط المؤشرات 2.5 فأعلى «جيد»، ومن 1.5 إلى أقل من 2.5 «متوسط»، وأقل من 1.5 «يحتاج إلى دعم».</p>
       <div class="rp-sign"><div>توقيع المعلمة</div><div>اعتماد المنسقة / النائب الأكاديمي</div></div>${rpFoot(card.title)}</div>`;
+}
+/** بطاقة ملاحظة الطالب في نص بشكل الاستمارة المعتمدة: علامة √ في مستوى كل مؤشر (المعتمد أو المقترح)، أو فارغة للتعبئة الورقية */
+function obsStudentPrintHTML(s, L) {
+  const g = s ? s.gender : classG();
+  const LL = s && L ? lessonListening(s.id, L.id) : null, SS = s && L ? lessonSpeaking(s.id, L.id) : null;
+  const dates = [LL && LL.approvedAt, SS && SS.approvedAt].filter(Boolean);
+  const blank = '…………………………';
+  const sec = (kind, title, C) => html`<div class="rp-sec"><h2>${title}</h2>
+      <table class="t obs-print obs-form"><thead><tr><th style="width:6%">م</th><th>المؤشر</th>${SCALE_LEVELS.map((l) => html`<th style="width:13%">${LEVELS[l].name}</th>`)}</tr></thead><tbody>
+        ${OBS_SCALE[kind].items.map((it, i) => html`<tr><td class="num">${i + 1}.</td><td>${gtext(it.goal, g)}</td>${SCALE_LEVELS.map((l) => html`<td class="mark">${C && C.levels[it.id] === l ? '√' : ''}</td>`)}</tr>`)}
+      </tbody></table>${C && C.measured && !C.approved ? html`<p class="help">العلامات مقترحة من المنصة، ولم تعتمدها المعلمة بعد.</p>` : ''}</div>`;
+  const desc = (kind, title) => html`<div class="rp-sec"><h2>${title}</h2><table class="t obs-print"><thead><tr><th style="width:5%">م</th><th style="width:22%">المؤشر</th>${SCALE_LEVELS.map((l) => html`<th>${LEVELS[l].name}</th>`)}</tr></thead><tbody>
+      ${OBS_SCALE[kind].items.map((it, i) => html`<tr><td class="num">${i + 1}.</td><td><b>${gtext(it.name, g)}</b></td>${SCALE_LEVELS.map((l) => html`<td>${gtext(it.levels[l], g)}</td>`)}</tr>`)}</tbody></table></div>`;
+  return html`<div class="report-page">${rpHead('بطاقة ملاحظة تقييم مهارتي الاستماع والتحدث', OBS_RESEARCH)}
+      <p class="obs-note">${gtext(OBS_NOTE, g)}</p>
+      ${kv([[g === 'f' ? 'اسم الطالبة' : 'اسم الطالب', s ? s.name : blank], ['الصف', 'أول'], ['اسم النص', L ? L.short || L.title : blank], ['التاريخ', dates.length ? fmtDate(Math.max(...dates)) : '……/……/………']])}
+      ${sec('listening', 'مهارة الاستماع', LL)}${sec('speaking', 'مهارة التحدث', SS)}
+      <div class="rp-sign"><div>توقيع المعلمة</div><div>اعتماد المنسقة / النائب الأكاديمي</div></div>${rpFoot('بطاقة الملاحظة')}</div>
+    <div class="report-page">${rpHead('مؤشرات بطاقة الملاحظة', 'وصف مستويات الأداء لكل مؤشر')}${desc('listening', 'مؤشرات بطاقة الملاحظة في مهارة الاستماع')}${desc('speaking', 'مؤشرات بطاقة الملاحظة في مهارة التحدث')}${rpFoot('بطاقة الملاحظة')}</div>`;
 }
 function formPrintHTML(type, data) {
   const T = FORM_TYPES[type];
@@ -8575,9 +8729,18 @@ function formPrintHTML(type, data) {
 App.views['teacher-tools'] = {
   title: 'أدوات المعلمة', role: 'teacher', shell: 'teacher', nav: 'teacher-tools',
   render(params) {
+    if (params.tool === 'obs-student') {
+      const s = params.student ? Store.student(params.student) : null, L = params.lesson ? Store.lesson(params.lesson) : null;
+      const lessons = Store.data.lessons.slice().sort(by('order', 1));
+      return html`<div class="report-tools no-print"><button class="btn" data-go="teacher-tools">${icon('arrowR')}أدوات المعلمة</button><b style="font-size:1.1rem">بطاقة الملاحظة لكل ${classG() === 'f' ? 'طالبة' : 'طالب'} في نص</b>
+          <select class="select" style="max-width:200px" data-change="obs-stu" aria-label="الطالب"><option value="">نسخة فارغة للتعبئة</option>${Store.students().map((x) => html`<option value="${x.id}" ${s && s.id === x.id ? 'selected' : ''}>${x.name}</option>`)}</select>
+          <select class="select" style="max-width:220px" data-change="obs-les" aria-label="النص"><option value="">اسم النص</option>${lessons.map((x) => html`<option value="${x.id}" ${L && L.id === x.id ? 'selected' : ''}>${x.short || x.title}</option>`)}</select>
+          <span class="sp" style="flex:1"></span><button class="btn primary" data-act="print">${icon('print')}طباعة / حفظ PDF</button></div>
+        <div class="print-root"><div class="report-doc">${obsStudentPrintHTML(s, L)}</div></div>`;
+    }
     if (params.tool === 'listen-card' || params.tool === 'speak-card') {
       const kind = params.tool === 'listen-card' ? 'listening' : 'speaking';
-      return html`<div class="report-tools no-print"><button class="btn" data-go="teacher-tools">${icon('arrowR')}أدوات المعلمة</button><b style="font-size:1.1rem">${OBS_SCALE[kind].title}</b><span class="sp" style="flex:1"></span><button class="btn" data-go="teacher-plan" data-tab="prepost" data-kind="${kind}">${icon('edit')}التعبئة الإلكترونية</button><button class="btn primary" data-act="print">${icon('print')}طباعة / حفظ PDF</button></div>
+      return html`<div class="report-tools no-print"><button class="btn" data-go="teacher-tools">${icon('arrowR')}أدوات المعلمة</button><b style="font-size:1.1rem">${OBS_SCALE[kind].title}</b><span class="sp" style="flex:1"></span><button class="btn" data-go="teacher-tools" data-tool="obs-student">${icon('clipboard')}بطاقة لكل ${classG() === 'f' ? 'طالبة' : 'طالب'} في نص</button><button class="btn" data-go="teacher-plan" data-tab="prepost" data-kind="${kind}">${icon('edit')}التعبئة الإلكترونية</button><button class="btn primary" data-act="print">${icon('print')}طباعة / حفظ PDF</button></div>
         <div class="print-root"><div class="report-doc">${obsPrintHTML(kind)}</div></div>`;
     }
     if (!params.form) {
@@ -8599,6 +8762,10 @@ App.views['teacher-tools'] = {
           ${list.length ? html`<div class="list-plain">${list.map((f) => html`<div class="li"><span class="sp"><b>${f.data.title || (f.data.student ? stuName(f.data.student) : '') || (f.data.week ? 'الأسبوع ' + f.data.week : '') || T.name}</b><br><small class="faint">${fmtDateTime(f.updatedAt)}</small></span>
             <button class="btn sm" data-go="teacher-tools" data-form="${type}" data-edit="${f.id}">فتح</button><button class="btn sm icon-only" data-act="print-form" data-id="${f.id}" aria-label="طباعة">${icon('print')}</button><button class="btn sm icon-only" data-act="del-form" data-id="${f.id}" aria-label="حذف">${icon('trash')}</button></div>`)}</div>` : html`<p class="muted">لا توجد سجلات بعد.</p>`}</section>
       </div>`;
+  },
+  changes: {
+    'obs-stu'(el) { App.go('teacher-tools', { tool: 'obs-student', student: el.value || undefined, lesson: App.route.params.lesson }, { replace: true }); },
+    'obs-les'(el) { App.go('teacher-tools', { tool: 'obs-student', student: App.route.params.student, lesson: el.value || undefined }, { replace: true }); },
   },
   actions: {
     go(el) { const t = TOOLS.find((x) => x.id === el.dataset.id); App.go(t.go[0], t.go[1]); },
@@ -8896,7 +9063,7 @@ App.views['teacher-guide'] = {
       <div class="print-root"><div class="report-doc"><div class="report-page">${rpHead('دليل المعلمة المختصر', 'منصة فصاحة: رحلتي مع ريم وحمد')}
         ${sec(1, 'البدء', ['على أجهزة ويندوز: شغّلي المنصة بالنقر على اختصار «فصاحة» في سطح المكتب (يُنشئه ملف Start-Fasaha عند أول تشغيل)، فتُفتح في نافذة مستقلة بمتصفح Edge، وتُحفظ البيانات على الجهاز نفسه.', 'أنشئي حساب المعلمة بكلمة مرور قوية؛ تُحفظ مشفّرة ولا تُرسل إلى أي جهة.', 'من «الطلاب» أضيفي الأسماء يدويًا، واختاري لكل طالب صورة رمزية ومستوى ابتدائيًا. يحصل كل طالب تلقائيًا على رمز دخول من ثلاث صور.', 'سجّلي موافقة وليّ الأمر لكل طالب، وفعّلي «حفظ التسجيلات» لمن وقّع على الموافقة.', 'اطبعي «بطاقات الدخول» وسلّميها للطلاب.'])}
         ${sec(2, 'في الحصة', ['يفتح الطالب «بوابة الطالب»، ويضغط اسمه ثم صور رمزه بالترتيب.', 'تبدأ الرحلة من محطة الاستماع: التعرف على الشخصيات بالضغط على الأرقام، ثم الاستماع إلى القصة بصورها وكلماتها المتزامنة.', 'تُفتح المحطات بالتتابع: الفهم ← التحدث ← التحدي ← الإبداع والتعبير. ويمكنك فتحها جميعًا لطالب من «تعديل» في صفحة الطلاب، أو لكل الطلاب من «الدروس والمحتوى».', 'في «استوديو فصاحة» يسجّل الطالب إجابته، ويستمع إليها، ويعيد التسجيل، ثم يحفظ ويرسل إليك.'])}
-        ${sec(3, 'سلّم التقدير: بطاقتا الملاحظة', ['تعتمد المنصة بطاقتي الملاحظة في مهارتي الاستماع والتحدث: خمسة مؤشرات لكل مهارة، ولكل مؤشر ثلاثة مستويات: <b>جيد (3)</b>، و<b>متوسط (2)</b>، و<b>يحتاج إلى دعم (1)</b>.', '<b>الاستماع</b>: ذكر أسماء الشخصيات، وذكر أسماء الأماكن، وتحديد عبارات الزمان (قاعدة العدّ: «جيد» لمن يذكرها جميعًا، و«متوسط» لواحد أو اثنين إذا كان العدد 5 فأقل أو 3 إذا زاد)، والإجابة عن خمسة أسئلة مباشرة (4–5 جيد، 3 متوسط)، واختيار المعنى العام (دون مساعدة جيد، بعد تلميح متوسط).', 'يُحسب مستوى الاستماع في كل درس آليًا من <b>المحاولة الأولى</b> في أنشطة الفهم والتحدي المرتبطة بالمؤشرات، ويُخصم الاختيار الخاطئ في أنشطة «اختيار كل الإجابات». من ملف الطالب ← «نتائج الدروس» عدّلي أي مؤشر بملاحظتك الصفية ثم «اعتماد البطاقة».', '<b>التحدث</b>: التحدث بالفصحى بجمل خبرية، ووصف مظهر الشخصيات، والتعبير عن المشاعر إزاء الشخصيات، وإعادة سرد أحداث متتابعة، وتقديم مقترح أو رأي متعلق بأحداث النص. لكل مهمة مؤشراتها المستهدفة، ويُلاحظ مؤشر الفصحى في كل مهمة تتطلب جملًا.', 'المستوى العام: متوسط المؤشرات 2.5 فأعلى «جيد»، ومن 1.5 إلى أقل من 2.5 «متوسط»، وأقل من 1.5 «يحتاج إلى دعم». ومجموع البطاقة الكاملة من 15.'])}
+        ${sec(3, 'سلّم التقدير: بطاقتا الملاحظة', ['تعتمد المنصة بطاقتي الملاحظة في مهارتي الاستماع والتحدث: خمسة مؤشرات لكل مهارة، ولكل مؤشر ثلاثة مستويات: <b>جيد (3)</b>، و<b>متوسط (2)</b>، و<b>يحتاج إلى دعم (1)</b>.', '<b>الاستماع</b>: ذكر أسماء الشخصيات، وذكر أسماء الأماكن، وتحديد عبارات الزمان كما في حصر الاستجابات المتوقعة لكل نص («جيد» لمن يذكرها جميعًا، و«متوسط» لمن ينسى واحدًا فقط، و«يحتاج إلى دعم» لمن ينسى اثنين أو أكثر رغم المساعدة)، والإجابة عن الأسئلة المباشرة المحددة لكل نص على مقياس خمسة أسئلة (4–5 جيد، 3 متوسط، سؤالان فأقل يحتاج إلى دعم)، واختيار المعنى العام (دون مساعدة جيد، وبعد إعادة التوجيه متوسط، وغير الصحيح بعد إعادة التوجيه يحتاج إلى دعم).', 'يُحسب مستوى الاستماع في كل درس آليًا من <b>المحاولة الأولى</b> في أنشطة الفهم والتحدي المرتبطة بالمؤشرات، ويُخصم الاختيار الخاطئ في أنشطة «اختيار كل الإجابات»، وتُراعى المحاولة بعد التلميح في التمييز بين «متوسط» و«يحتاج إلى دعم». الأنشطة غير المرتبطة بمؤشر تبقى للتدريب ولا تدخل في البطاقة. من ملف الطالب ← «نتائج الدروس» عدّلي أي مؤشر بملاحظتك الصفية ثم «اعتماد البطاقة».', '<b>التحدث</b>: التحدث بالفصحى بجمل خبرية، ووصف مظهر الشخصيات، والتعبير عن المشاعر إزاء الشخصيات، وإعادة سرد أحداث متتابعة، وتقديم مقترح أو رأي متعلق بأحداث النص. لكل مهمة مؤشراتها المستهدفة، ويُلاحظ مؤشر الفصحى في كل مهمة تتطلب جملًا. ولكل نص <b>بطاقة تحدث</b> في ملف الطالب ← «نتائج الدروس»: تقترح المنصة مستوى كل مؤشر من التسجيلات المعتمدة في ذلك النص، وتحددين أنتِ الدرجة ثم «اعتماد البطاقة». ومن هناك تطبعين بطاقة الملاحظة للنص بشكل الاستمارة المعتمدة.', 'المستوى العام: متوسط المؤشرات 2.5 فأعلى «جيد»، ومن 1.5 إلى أقل من 2.5 «متوسط»، وأقل من 1.5 «يحتاج إلى دعم». ومجموع البطاقة الكاملة من 15.'])}
         ${sec(4, 'مراجعة التسجيلات واعتماد التقييم', ['من «السجل الصوتي» افتحي أي تسجيل جديد، واستمعي إليه.', 'اكتبي ما قاله الطالب (أو صحّحي التفريغ الآلي) ثم «تحليل النص»؛ فتقترح المنصة مستوى للمؤشرات المستهدفة مع أدلتها (الجمل والعامية، والصفات، وكلمات الشعور والسبب، وترتيب الأحداث، وصيغ الرأي).', 'الخلايا المنقطة الذهبية مقترحات فقط. قدّري كل مؤشر مستهدف بنفسك، ويمكنك إضافة مؤشر آخر من البطاقة، ثم «اعتماد التقييم».', 'خريطة الطلاقة وزمن الكلام والتوقفات <b>أدلة صوتية داعمة</b> لا تدخل في سلّم التقدير.', 'لا تدخل في المتوسطات والتقارير إلا التقييمات التي اعتمدتِها. والتقييمات القديمة المعتمدة بسلّم الدرجات السابق (من 20) محفوظة كما هي وتظهر بعلامة «السلم السابق»، ويمكنك إعادة تقديرها بالبطاقة الحالية.'])}
         ${sec(5, 'فهم المؤشرات الصوتية الداعمة', ['<b>نسبة الاسترسال</b>: زمن الكلام الفعلي مقسومًا على زمن الحديث من أول كلمة إلى آخر كلمة.', '<b>التوقف الطبيعي</b>: أقل من ثانيتين افتراضيًا، وهو طبيعي لتفكير طفل في الصف الأول.', '<b>التوقف الطويل والطويل جدًا</b>: مؤشرات تستحق الاستماع، لا أحكام. يمكن تعديل الحدود من الإعدادات.', '<b>التكرار المتتالي</b> يظهر ملاحظةً صوتية فقط، والمنصة لا تشخّص التلعثم أو اضطرابات النطق.'])}
         ${sec(6, 'المسارات والتعلم المتمايز', ['يقترح النظام لكل طالب مسارًا (دعم، أساسي، إثراء) من مستواه في بطاقتي الملاحظة مع ذكر السبب، ويمكنك تغييره يدويًا من ملفه.', 'مسار الدعم يعرض الكلمات المساعدة ونموذج الإجابة تلقائيًا، ومسار الإثراء يقترح السرد والتعبير الحر.', 'تظهر في ملف كل طالب «التدخلات المقترحة»، ويمكن توثيقها في «نموذج التدخلات التعليمية».'])}
